@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Trạm đo không khí và tiếng ồn</title>
+<script>
+  // Áp giao diện sáng / tối đã chọn trước khi vẽ trang, để không bị nháy.
+  try {
+    var savedTheme = localStorage.getItem('dt3.theme');
+    if (savedTheme === 'dark' || savedTheme === 'light') document.documentElement.setAttribute('data-theme', savedTheme);
+  } catch (e) { /* trình duyệt chặn localStorage: dùng theo hệ thống */ }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Phông chữ tải không chặn trang: không có mạng thì dùng phông sẵn của máy. -->
+<link rel="stylesheet" media="print" onload="this.media='all'"
+  href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-good" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="9" fill="#0aac23"/>
+    <path d="M5.9 10.4l2.8 2.8 5.5-6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-warn" viewBox="0 0 20 20">
+    <path d="M10 2.2 18.6 17H1.4z" fill="#fbb315" stroke="#fbb315" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M10 7.4v4.6" fill="none" stroke="#0b0b0b" stroke-width="1.9" stroke-linecap="round"/>
+    <circle cx="10" cy="14.7" r="1.15" fill="#0b0b0b"/>
+  </symbol>
+  <symbol id="i-danger" viewBox="0 0 20 20">
+    <path d="M6.3 1h7.4L19 6.3v7.4L13.7 19H6.3L1 13.7V6.3z" fill="#dc3c3d"/>
+    <path d="M10 5.4v5.8" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="10" cy="14.3" r="1.25" fill="#fff"/>
+  </symbol>
+  <symbol id="i-off" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="M4.7 15.3 15.3 4.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-info" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M10 9.2v4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="10" cy="6.4" r="1.1" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-wait" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M10 5.8V10l2.8 1.9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+
+<div class="page">
+
+  <header class="top">
+    <div class="top-title">
+      <h1 id="stationName">Trạm đo không khí và tiếng ồn</h1>
+      <p id="sourceLine" class="source-line">Đang tìm nguồn dữ liệu…</p>
+    </div>
+    <div class="top-actions">
+      <button id="btnSource" type="button" class="btn" hidden>Xem dữ liệu mẫu</button>
+      <button id="btnSound" type="button" class="btn" aria-pressed="false">Âm báo: tắt</button>
+      <button id="btnTheme" type="button" class="btn">Nền tối</button>
+    </div>
+  </header>
+
+  <section id="sampleBar" class="sample-bar" aria-label="Dữ liệu mẫu" hidden>
+    <p class="sample-lead"><strong>Đang xem dữ liệu mẫu.</strong> Mọi con số trên trang này là số giả do trình duyệt tự sinh, không phải số đo thật.</p>
+    <div class="scenario">
+      <span id="scnLabel" class="scenario-label">Thử một tình huống</span>
+      <div class="scenario-buttons" role="group" aria-labelledby="scnLabel">
+        <button type="button" class="btn" data-scn="dust" aria-pressed="false">Bụi tăng cao</button>
+        <button type="button" class="btn" data-scn="co" aria-pressed="false">Rò khí CO</button>
+        <button type="button" class="btn" data-scn="co2" aria-pressed="false">Phòng bí</button>
+        <button type="button" class="btn" data-scn="noise" aria-pressed="false">Ồn lớn</button>
+        <button type="button" class="btn" data-scn="" aria-pressed="true">Bình thường</button>
+      </div>
+    </div>
+    <p id="scnHint" class="small" hidden>Số đo tăng dần trong khoảng 45 giây và trạm gửi số 20 giây một lần, nên màn hình đổi màu sau chừng nửa phút đến một phút.</p>
+  </section>
+
+  <main>
+
+    <div class="lead">
+      <section class="panel now" aria-labelledby="nowTitle">
+        <h2 id="nowTitle" class="sr-only">Tình trạng hiện tại</h2>
+
+        <div id="banner" class="banner" data-state="loading">
+          <div class="lamps" aria-hidden="true">
+            <span class="lamp lamp-good"></span>
+            <span class="lamp lamp-warn"></span>
+            <span class="lamp lamp-danger"></span>
+          </div>
+          <div class="banner-text">
+            <div role="status" aria-live="polite">
+              <p id="headline" class="headline">Đang tải dữ liệu…</p>
+              <p id="detail" class="detail"></p>
+            </div>
+            <p id="updated" class="meta" hidden></p>
+            <ul id="flags" class="flags" hidden></ul>
+            <p id="fetchError" class="fetch-error" hidden></p>
+          </div>
+        </div>
+
+        <div class="meters">
+          <div class="meter meter-head" aria-hidden="true">
+            <div class="meter-name"></div>
+            <div class="meter-value"></div>
+            <div class="meter-scale">
+              <div class="zones">
+                <span class="zone-name" style="left:0;width:50%">Tốt</span>
+                <span class="zone-name" style="left:50%;width:28%">Cảnh báo</span>
+                <span class="zone-name" style="left:78%;width:22%">Nguy hại</span>
+              </div>
+            </div>
+            <div class="meter-level"></div>
+          </div>
+          <div id="meterRows"></div>
+          <p class="small meters-note">Bốn thước đo chia sao cho ngưỡng cảnh báo của mọi chỉ số nằm thẳng hàng, nên nhìn là biết chỉ số nào đang gần ngưỡng nhất.</p>
+        </div>
+      </section>
+
+      <aside class="panel aqi" aria-labelledby="aqiTitle">
+        <h2 id="aqiTitle">VN_AQI ước tính</h2>
+        <div class="aqi-main">
+          <span id="aqiNum" class="aqi-num">--</span>
+          <span class="aqi-band"><span id="aqiSwatch" class="aqi-swatch" hidden></span><span id="aqiBand">Chưa đủ dữ liệu</span></span>
+        </div>
+        <div class="aqi-scale" aria-hidden="true">
+          <div class="aqi-bar">
+            <span style="background:rgb(0,228,0)"></span>
+            <span style="background:rgb(255,255,0)"></span>
+            <span style="background:rgb(255,126,0)"></span>
+            <span style="background:rgb(255,0,0)"></span>
+            <span style="background:rgb(143,63,151)"></span>
+            <span style="background:rgb(126,0,35)"></span>
+            <i id="aqiMarker" class="aqi-marker" hidden></i>
+          </div>
+          <div class="aqi-ticks">
+            <span>0</span><span>50</span><span>100</span><span>150</span><span>200</span><span>300</span><span>500</span>
+          </div>
+        </div>
+        <p id="aqiAdvice" class="aqi-advice"></p>
+        <p id="aqiBasis" class="small"></p>
+        <p class="small">Đây chỉ là ước tính. VN_AQI đầy đủ còn cần PM10, O₃, SO₂ và NO₂, và trạm này dùng cảm biến giá rẻ chưa so với máy chuẩn.</p>
+      </aside>
+    </div>
+
+    <section class="panel history" aria-labelledby="historyTitle">
+      <div class="history-head">
+        <h2 id="historyTitle">Diễn biến</h2>
+        <div id="rangeButtons" class="seg" role="group" aria-label="Khoảng thời gian"></div>
+        <div id="viewButtons" class="seg seg-right" role="group" aria-label="Cách xem">
+          <button type="button" data-view="chart" aria-pressed="true">Biểu đồ</button>
+          <button type="button" data-view="table" aria-pressed="false">Bảng số</button>
+        </div>
+      </div>
+      <div class="history-key">
+        <p id="historyNote" class="small"></p>
+        <ul class="key small" aria-label="Chú giải">
+          <li><span class="key-line"></span>số đo</li>
+          <li id="keyRange" hidden><span class="key-band key-range"></span>thấp nhất đến cao nhất</li>
+          <li><span class="key-dash"></span>ngưỡng</li>
+          <li><span class="key-band key-band-1"></span>lúc trạm báo cảnh báo</li>
+          <li><span class="key-band key-band-2"></span>lúc trạm báo nguy hại</li>
+        </ul>
+      </div>
+      <div id="charts" class="charts"></div>
+      <div id="tableView" class="table-view" hidden>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Thời gian</th>
+                <th scope="col" class="r">Bụi mịn (µg/m³)</th>
+                <th scope="col" class="r">CO (ppm)</th>
+                <th scope="col" class="r">CO₂ (ppm)</th>
+                <th scope="col" class="r">Ồn, Leq (dBA)</th>
+                <th scope="col" class="r">Ồn lớn nhất (dBA)</th>
+                <th scope="col">Mức chung</th>
+              </tr>
+            </thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+        <button id="btnMoreRows" type="button" class="btn" hidden>Hiện thêm 100 dòng</button>
+      </div>
+    </section>
+
+    <div class="bottom">
+      <section class="panel standards" aria-labelledby="stdTitle">
+        <div class="panel-head">
+          <h2 id="stdTitle">So với quy chuẩn</h2>
+          <label class="zone-pick">Nơi đặt trạm
+            <select id="zone">
+              <option value="ABC">Trường học, bệnh viện, nhà ở (khu vực A, B, C)</option>
+              <option value="DE">Chợ, cửa hàng, khu sản xuất (khu vực D, E)</option>
+            </select>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table class="std-table">
+            <thead>
+              <tr>
+                <th scope="col">Chỉ tiêu</th>
+                <th scope="col" class="r">Đo được</th>
+                <th scope="col">Giới hạn</th>
+                <th scope="col">Kết quả</th>
+                <th scope="col">Căn cứ</th>
+              </tr>
+            </thead>
+            <tbody id="stdBody"></tbody>
+          </table>
+        </div>
+        <p class="small">Mỗi dòng lấy trung bình trên đúng khoảng thời gian mà văn bản quy định. Kết quả chỉ để tham khảo: QCVN 05:2023 áp dụng cho không khí ngoài trời, còn QCVN 26:2025 quy định giới hạn theo từng loại nguồn ồn và yêu cầu đo bằng máy đo âm loại 1.</p>
+      </section>
+
+      <section class="panel log" aria-labelledby="logTitle">
+        <h2 id="logTitle">Nhật ký cảnh báo</h2>
+        <p id="logEmpty" class="log-empty" hidden></p>
+        <ul id="logList" class="log-list"></ul>
+        <button id="btnMoreLog" type="button" class="btn" hidden>Xem thêm</button>
+      </section>
+    </div>
+
+  </main>
+
+  <footer class="foot small">
+    <p id="footThresholds"></p>
+    <p>Số đo từ cảm biến giá rẻ chỉ để tham khảo. Bụi mịn (Sharp GP2Y1010) lệch khoảng 30 %. CO₂ là số quy đổi từ cảm biến MQ-135, không phải cảm biến CO₂ thật. CO dưới 20 ppm nằm ngoài khoảng đo ghi trong tài liệu của MQ-7. Tiếng ồn chưa so với máy đo chuẩn.</p>
+  </footer>
+
+</div>
+
+<noscript><p style="padding:16px">Trang này cần bật JavaScript để hiện số đo.</p></noscript>
+
+<script src="config.js"></script>
+<script src="logic.js"></script>
+<script src="sim.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
