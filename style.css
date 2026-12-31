@@ -275,7 +275,6 @@ main { display: grid; gap: 16px; }
 /* Mỗi số rộng 0 px và tràn đều hai bên, nên tâm chữ nằm đúng ranh giới hai màu */
 .aqi-ticks span { display: flex; justify-content: center; width: 0; white-space: nowrap; }
 .aqi-ticks span:first-child { justify-content: flex-start; }
-.aqi-ticks span:last-child { justify-content: flex-end; }
 .aqi-advice { font-size: 14.5px; }
 .aqi-advice:empty, #aqiBasis:empty { display: none; }
 

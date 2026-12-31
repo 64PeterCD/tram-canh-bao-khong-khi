@@ -118,6 +118,19 @@
     this.count = 0;
   };
 
+  // Giống hệt struct CyclePeak trong logic.h: mức cao nhất trạm đã báo trong một chu kỳ gửi.
+  function CyclePeak() {
+    this.peak = 0;
+  }
+  CyclePeak.prototype.add = function (v, th, held) {
+    this.peak = Math.max(this.peak, Math.min(held, levelWithHysteresis(v, th, held)));
+  };
+  CyclePeak.prototype.take = function () {
+    var p = this.peak;
+    this.peak = 0;
+    return p;
+  };
+
   // field7: bốn mức gói thành một số 4 chữ số (bụi, CO, CO2, tiếng ồn). Ví dụ 2010.
   function packLevels(l) {
     return l.dust * 1000 + l.co * 100 + l.co2 * 10 + l.noise;
@@ -223,17 +236,21 @@
     return records;
   }
 
-  // Khoảng cách điển hình giữa hai bản ghi (trung vị của tối đa 200 khoảng gần nhất).
+  // Trạm gửi bao lâu một bản ghi, đoán từ tối đa 200 khoảng cách gần nhất giữa hai bản ghi.
   function typicalIntervalMs(records) {
-    var n = records.length;
-    if (n < 2) return 20 * SECOND;
-    var d = [];
+    var n = records.length, d = [], usual = 20 * SECOND;   // UPLOAD_INTERVAL_S trong config.h của firmware
     for (var i = Math.max(1, n - 200); i < n; i++) d.push(records[i].t - records[i - 1].t);
     d.sort(function (x, y) {
       return x - y;
     });
-    var m = d[Math.floor(d.length / 2)];
-    return Math.min(10 * MINUTE, Math.max(5 * SECOND, m));
+    // Lúc trạm tắt chỉ làm khoảng cách dài ra, nên chu kỳ thật nằm ở phía các số nhỏ. Trạm gửi đều thì phần lớn khoảng
+    // cách gần bằng nhau; không thấy vậy (mới có vài bản ghi, trạm bật tắt nhiều lần) thì dùng chu kỳ mặc định.
+    var low = d[Math.floor(d.length / 4)];
+    var near = d.filter(function (x) {
+      return x > low / 1.5 && x < low * 1.5;
+    });
+    if (near.length < 3 || near.length < d.length / 2) return usual;
+    return Math.min(10 * MINUTE, Math.max(5 * SECOND, near[Math.floor(near.length / 2)]));
   }
 
   // Vị trí đầu tiên có t >= ms (records đã xếp theo thời gian).
@@ -421,6 +438,18 @@
     if (!isNum(aqi)) return null;
     for (var i = 0; i < AQI_BANDS.length; i++) if (aqi <= AQI_BANDS[i].max) return AQI_BANDS[i];
     return AQI_BANDS[AQI_BANDS.length - 1];
+  }
+
+  // Câu đặt cạnh số VN_AQI. Lời khuyên của quyết định viết cho bụi ngoài trời ("ở trong nhà, đóng cửa"), nên không dùng
+  // khi khí CO trong giờ vừa qua cao, đang vượt ngưỡng, hoặc chưa biết. AQI là trung bình nên cũng có lúc khác tình trạng hiện tại.
+  function aqiAdvice(q, latest) {
+    if (!q || q.aqi === null) return '';
+    if (q.co && q.co.aqi > 100) return 'Khí CO trong giờ vừa qua ở mức cao: mở cửa cho thoáng, đừng ở trong phòng kín.';
+    var lv = latest.levels || { dust: 0, co: 0, co2: 0 };
+    if (lv.co > 0 || lv.co2 > 0 || !isNum(latest.co) || (lv.dust > 0) !== (q.aqi > 100)) {
+      return 'Đây là trung bình của thời gian vừa qua. Tình trạng lúc này xem ở đầu trang.';
+    }
+    return q.band.advice;
   }
 
   // Đổi ppm sang µg/m³ ở 25 °C, 1 atm (điều kiện chuẩn của QCVN 05:2023): µg/m³ = ppm x M / 24,45 x 1000.
@@ -764,8 +793,8 @@
       return METRICS[c.metric].lower;
     }));
     var headline = worst === 2 ? 'Nguy hại: ' + names + ' ở mức nguy hại' : 'Cảnh báo: ' + names + ' vượt ngưỡng';
-    // CO nguy hiểm nhất nên luôn nói trước, kể cả khi chỉ số khác đang ở mức cao hơn.
-    var lvCo = latest.levels ? latest.levels.co : 0, gas = lvCo > 0 || (latest.levels && latest.levels.co2 > 0);
+    // CO nguy hiểm nhất nên luôn nói trước, kể cả khi chỉ số khác đang ở mức cao hơn. Chưa biết CO thì cũng không bảo đóng cửa.
+    var lvCo = latest.levels ? latest.levels.co : 0, gas = lvCo > 0 || !isNum(latest.co) || (latest.levels && latest.levels.co2 > 0);
     var advice = lvCo > 0 ? [ADVICE.co[lvCo]] : [];
     top.forEach(function (c) {
       if (c.metric === 'co') return;
@@ -777,13 +806,13 @@
   return {
     SECOND: SECOND, MINUTE: MINUTE, HOUR: HOUR, DAY: DAY, dayStart: dayStart,
     METRIC_KEYS: METRIC_KEYS, METRICS: METRICS, DEFAULT_THRESHOLDS: DEFAULT_THRESHOLDS, LEVELS: LEVELS, FLAG: FLAG,
-    isNum: isNum, instantLevel: instantLevel, levelWithHysteresis: levelWithHysteresis, LevelTracker: LevelTracker,
+    isNum: isNum, instantLevel: instantLevel, levelWithHysteresis: levelWithHysteresis, LevelTracker: LevelTracker, CyclePeak: CyclePeak,
     packLevels: packLevels, unpackLevels: unpackLevels, parseFlags: parseFlags,
     parseFeed: parseFeed, parseFeeds: parseFeeds, mergeRecords: mergeRecords, fillLevels: fillLevels,
     typicalIntervalMs: typicalIntervalMs, lowerBound: lowerBound, sliceByTime: sliceByTime,
     dbToEnergy: dbToEnergy, energyToDb: energyToDb, windowStats: windowStats, hourlyMeans: hourlyMeans, bucketize: bucketize,
     AQI_BP: AQI_BP, AQI_BANDS: AQI_BANDS, aqiFromConcentration: aqiFromConcentration, nowcast: nowcast, aqiBand: aqiBand,
-    MOLAR: MOLAR, ppmToUgM3: ppmToUgM3, ugM3ToPpm: ugM3ToPpm, computeAqi: computeAqi,
+    MOLAR: MOLAR, ppmToUgM3: ppmToUgM3, ugM3ToPpm: ugM3ToPpm, computeAqi: computeAqi, aqiAdvice: aqiAdvice,
     NOISE_GROUPS: NOISE_GROUPS, NOISE_PERIODS: NOISE_PERIODS, noisePeriodIndex: noisePeriodIndex, standardRows: standardRows,
     detectEvents: detectEvents, WARN_POS: WARN_POS, DANGER_POS: DANGER_POS, scalePos: scalePos,
     fmtNum: fmtNum, fmtTime: fmtTime, fmtDate: fmtDate, fmtDateTime: fmtDateTime, fmtDuration: fmtDuration, fmtAgo: fmtAgo,

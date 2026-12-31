@@ -121,6 +121,7 @@
     var warmupS = opts.warmupS || 0;
     var baseFlags = opts.flags === undefined ? Logic.FLAG.SIMULATION : opts.flags;
     var tr = { dust: new Logic.LevelTracker(), co: new Logic.LevelTracker(), co2: new Logic.LevelTracker(), noise: new Logic.LevelTracker() };
+    var peak = { dust: new Logic.CyclePeak(), co: new Logic.CyclePeak(), co2: new Logic.CyclePeak(), noise: new Logic.CyclePeak() };
     var win = [], acc = null, seconds = 0, nextId = opts.firstId || 1;
     var t = Math.floor(startMs / uploadMs) * uploadMs;  // bám lưới chu kỳ gửi để lịch sử lặp lại được
 
@@ -139,10 +140,11 @@
       var e = 0;
       for (var i = 0; i < win.length; i++) e += win[i];
       var curNoise = Logic.energyToDb(e / win.length);
-      tr.dust.update(v.dust, th.dust, confirmUp, confirmDown);
-      tr.co.update(warming ? NaN : v.co, th.co, confirmUp, confirmDown);
-      tr.co2.update(warming ? NaN : v.co2, th.co2, confirmUp, confirmDown);
-      tr.noise.update(curNoise, th.noise, confirmUp, confirmDown);
+      var cur = { dust: v.dust, co: warming ? NaN : v.co, co2: warming ? NaN : v.co2, noise: curNoise };
+      Logic.METRIC_KEYS.forEach(function (k) {
+        tr[k].update(cur[k], th[k], confirmUp, confirmDown);
+        peak[k].add(cur[k], th[k], tr[k].level);
+      });
       acc.dust += v.dust;
       acc.n++;
       if (!warming) {
@@ -153,7 +155,7 @@
       acc.noiseE += Logic.dbToEnergy(v.noise);
       if (acc.noiseMax === null || v.noiseMax > acc.noiseMax) acc.noiseMax = v.noiseMax;
       if (t % uploadMs !== 0) return null;
-      var levels = { dust: tr.dust.level, co: tr.co.level, co2: tr.co2.level, noise: tr.noise.level };
+      var levels = { dust: peak.dust.take(), co: peak.co.take(), co2: peak.co2.take(), noise: peak.noise.take() };
       var rec = {
         id: nextId++,
         t: t,

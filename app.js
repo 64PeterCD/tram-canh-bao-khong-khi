@@ -133,9 +133,12 @@
     error: null,
     olderError: null,       // lỗi khi tải phần cũ hơn: để riêng, vì lần cập nhật sau đó thành công sẽ xoá error
     lastOk: null,           // lúc cập nhật thành công gần nhất (theo đồng hồ máy này)
+    askedAt: 0,             // lúc gửi lần hỏi đang chờ, hoặc lần vừa xong
+    lastAsk: null,          // lúc gửi lần hỏi thành công gần nhất
+    tickAt: 0,              // lần tick() trước
     skew: 0,                // đồng hồ máy này nhanh hơn giờ của ThingSpeak bao nhiêu ms (0 = coi như đúng)
     lastSeen: null,         // bản ghi cuối của kênh, dùng khi 24 giờ qua trạm không gửi gì
-    hasNoise: false,        // đã từng thấy số tiếng ồn hay chưa
+    hasNoise: false,        // trong phần đã tải có số tiếng ồn hay không (để ẩn hiện cột trong bảng)
     rangeMs: DAY,
     view: 'chart',
     zone: CFG.noiseZone,
@@ -247,9 +250,9 @@
         if (!live) {
           earliest = dayStart(fromMs);
           live = S.createDevice(sim, earliest, { uploadS: UP / SECOND });
-          return Promise.resolve(stamp(live.advanceTo(Date.now())));
+          return Promise.resolve(stamp(live.advanceTo(nowMs())));
         }
-        if (toMs === null) return Promise.resolve(stamp(live.advanceTo(Date.now())));
+        if (toMs === null) return Promise.resolve(stamp(live.advanceTo(nowMs())));
         var out = [];
         while (earliest > fromMs) {
           var s = dayStart(earliest - 12 * HOUR);
@@ -314,18 +317,27 @@
 
   // Đồng hồ máy người xem có thể sai. Bản ghi mới không thể già hơn quãng từ lần hỏi trước, cũng không thể nằm ở
   // tương lai; gặp như vậy thì lấy độ lệch đó trừ ra khỏi mọi phép tính giờ của trang.
+  // Máy chủ trả lời ở một lúc nào đó giữa lúc gửi câu hỏi và lúc xử lý câu trả lời. Khoá điện thoại giữa chừng thì
+  // hai mốc này cách nhau rất xa, nên phải xét cả hai.
   function learnClock(recs) {
-    var now = Date.now(), gap = state.lastOk === null ? Infinity : now - state.lastOk;
-    state.lastOk = now;
+    var now = Date.now(), asked = state.askedAt, back = state.lastAsk !== null && asked < state.lastAsk;
+    if (back) state.skew = 0;                                  // đồng hồ máy vừa được chỉnh lùi: độ lệch cũ không còn đúng
+    var gap = state.lastAsk === null || back ? Infinity : asked - state.lastAsk;
+    state.lastAsk = asked;
+    state.lastOk = now - asked > 65 * SECOND ? asked : now;    // mỗi lần hỏi bị cắt sau tối đa 60 giây, lâu hơn là câu trả lời đã nằm chờ
     if (!recs.length) return;
-    var age = now - recs[recs.length - 1].t;
-    if (age < -5 * SECOND || age > gap + 30 * SECOND) state.skew = age;
-    else if (gap < MINUTE) state.skew = 0;
+    var last = recs[recs.length - 1].t;
+    function fits(skew) {
+      return now - skew - last >= -5 * SECOND && asked - skew - last <= gap + 30 * SECOND;
+    }
+    if (last - recs[0].t > gap + 30 * SECOND) return;          // bản ghi lùi ngày (virtual-device --history): không suy ra giờ được
+    if (!fits(state.skew)) state.skew = fits(0) ? 0 : asked - last;
   }
 
   // Hỏi số mới. Chưa có bản ghi nào mà hỏi ra trống thì hỏi thêm bản ghi cuối của kênh, để nói được trạm tắt từ lúc nào.
   function fetchNew() {
     var gen = state.gen, src = state.source;
+    state.askedAt = Date.now();
     var newest = state.records.length ? state.records[state.records.length - 1] : state.lastSeen;
     var from = newest ? newest.t + SECOND : state.loadedFrom;
     return src.load(from, null, nowMs() - from > HOUR ? 60 : 20).then(function (recs) {
@@ -362,7 +374,7 @@
     state.error = null;
     state.olderError = null;
     state.lastOk = null;
-    state.skew = 0;
+    state.lastAsk = null;      // độ lệch đồng hồ (skew) thì giữ: đổi nguồn không làm đồng hồ máy đúng lại
     state.lastSeen = null;
     state.hasNoise = false;
     state.loading = true;
@@ -380,9 +392,9 @@
       state.loading = false;
       learnClock(recs);
       addRecords(recs);
+      ensureLoaded();   // gọi trước khi vẽ, để chỗ trống nói đúng là còn đang tải phần cũ
       renderAll();
       schedulePoll();
-      ensureLoaded();
     }, function (err) {
       if (gen !== state.gen) return;
       state.loading = false;
@@ -409,9 +421,9 @@
       state.error = null;
       learnClock(recs);
       addRecords(recs);
+      ensureLoaded();   // phần cũ lần trước tải lỗi thì thử lại
       renderAll();
       schedulePoll();
-      ensureLoaded();   // phần cũ lần trước tải lỗi thì thử lại
     }, function (err) {
       if (gen !== state.gen) return;
       state.polling = false;
@@ -430,15 +442,14 @@
     need = Math.max(need, state.loadedFrom - DAY);
     var gen = state.gen, to = state.loadedFrom - SECOND;
     state.loadingOlder = true;
-    renderHistoryNote(derive());
     state.source.load(need, to, 60).then(function (recs) {
       if (gen !== state.gen) return;
       state.loadingOlder = false;
       state.olderError = null;
       state.loadedFrom = need;
       addRecords(recs);
-      renderAll();
       ensureLoaded();
+      renderAll();
     }, function (err) {
       if (gen !== state.gen) return;
       state.loadingOlder = false;
@@ -449,6 +460,12 @@
 
   function tick() {
     if (!state.kind) return;
+    var t = Date.now();
+    if (t < state.tickAt - 5 * SECOND) {   // đồng hồ máy vừa được chỉnh lùi: độ lệch đã học không còn đúng
+      state.skew = 0;
+      if (state.lastOk !== null) state.lastOk -= state.tickAt - t;
+    }
+    state.tickAt = t;
     state.now = nowMs();
     if (state.kind === 'sample' && state.source && !state.loading) {
       var recs = state.source.pollSync(state.now);
@@ -476,9 +493,28 @@
     return RANGES[2];
   }
 
-  // Trạm báo không có micro và chưa từng gửi số tiếng ồn nào: là chưa gắn micro, không phải trạm đang hỏng.
+  // 24 giờ qua trạm có gửi số tiếng ồn nào không. Không xét xa hơn: phần cũ có được tải hay không là tuỳ người xem bấm nút nào.
+  function micSeen() {
+    for (var i = state.records.length - 1; i >= 0 && state.records[i].t > state.now - DAY; i--) {
+      if (L.isNum(state.records[i].noise)) return true;
+    }
+    return false;
+  }
+
+  // Trạm báo không có micro và 24 giờ qua không gửi số tiếng ồn nào: là chưa gắn micro, không phải trạm đang hỏng.
   function absentMetrics(d) {
-    return d.latest && !state.hasNoise && L.parseFlags(d.latest.flags).micFault ? ['noise'] : [];
+    return d.latest && L.parseFlags(d.latest.flags).micFault && !micSeen() ? ['noise'] : [];
+  }
+
+  // Chỗ trống trong biểu đồ, bảng và nhật ký phải nói đúng lý do: trang chưa tải xong, tải lỗi, hay trạm thật sự không có số.
+  function partlyLoaded(from) {
+    return state.loadedFrom > from + 2 * MINUTE;
+  }
+  function emptyText(from, none) {
+    if (state.loading) return 'Đang tải dữ liệu…';
+    if (state.lastOk === null) return 'Chưa tải được dữ liệu.';
+    if (partlyLoaded(from)) return state.loadingOlder ? 'Đang tải dữ liệu cũ hơn…' : 'Chưa có số đo trong phần đã tải.';
+    return none;
   }
 
   function currentStatus(d) {
@@ -629,7 +665,7 @@
       if (f.simulation && state.kind !== 'sample') notes.push('Thiết bị đang ở chế độ mô phỏng: các số gửi lên là số giả, không phải số đo.');
       if (f.warmup && st.state !== 'warming') notes.push('Cảm biến khí đang làm nóng (khoảng 3 phút sau khi cấp nguồn) nên chưa có số CO và CO₂.');
       if (f.uncalibrated) notes.push('Cảm biến khí chưa được hiệu chuẩn trong không khí sạch, số CO và CO₂ có thể lệch.');
-      if (f.micFault) notes.push('Trạm ' + (state.hasNoise ? 'không đọc được' : 'chưa nhận được') + ' micro nên chưa có số tiếng ồn.');
+      if (f.micFault) notes.push('Trạm ' + (micSeen() ? 'không đọc được' : 'chưa nhận được') + ' micro nên chưa có số tiếng ồn.');
       if (f.dustFault) notes.push('Thiết bị không đọc được cảm biến bụi.');
       if (f.gasFault) notes.push('Thiết bị không thấy tín hiệu của cảm biến khí MQ-7 hoặc MQ-135.');
       if (f.muted) notes.push('Còi trên thiết bị đang tắt tiếng.');
@@ -684,10 +720,8 @@
     var pos = (i + (q.aqi - AQI_BOUNDS[i]) / (AQI_BOUNDS[i + 1] - AQI_BOUNDS[i])) / 6;
     marker.style.left = (Math.min(1, Math.max(0, pos)) * 100).toFixed(1) + '%';
     show(marker, true);
-    var lv = d.latest.levels, advice = q.band.advice;
-    if (stale) advice = 'Số cũ, tính đến bản ghi cuối lúc ' + L.fmtTime(d.latest.t) + ' ngày ' + L.fmtDate(d.latest.t) + '.';
-    else if (lv.dust || lv.co || lv.co2) advice = 'Đây là trung bình của thời gian vừa qua, không phải tình trạng lúc này.';
-    setText($('aqiAdvice'), advice);
+    setText($('aqiAdvice'), stale ? 'Số cũ, tính đến bản ghi cuối lúc ' + L.fmtTime(d.latest.t) + ' ngày ' + L.fmtDate(d.latest.t) + '.'
+      : L.aqiAdvice(q, d.latest));
 
     var parts = [];
     if (q.pm) {
@@ -922,7 +956,7 @@
       s.push('<circle class="c-dot" cx="' + f(c[0]) + '" cy="' + f(c[1]) + '" r="1.8"/>');
     });
     if (endPt) s.push('<circle class="c-end" cx="' + f(endPt[0]) + '" cy="' + f(endPt[1]) + '" r="3.5"/>');
-    else s.push('<text class="c-empty" x="' + f(m.l + pw / 2) + '" y="' + f(yb - 14) + '" text-anchor="middle">Chưa có số đo trong khoảng này</text>');
+    else s.push('<text class="c-empty" x="' + f(m.l + pw / 2) + '" y="' + f(yb - 14) + '" text-anchor="middle">' + esc(emptyText(from, 'Chưa có số đo trong khoảng này')) + '</text>');
 
     // 6. Lớp rê chuột: vạch đứng và chấm, được dời chỗ trong updateHover()
     s.push('<g class="c-hover" visibility="hidden"><line class="c-cross" y1="' + m.t + '" y2="' + yb + '"/><circle class="c-hover-dot" r="4"/></g>');
@@ -977,6 +1011,7 @@
     var idx = t === null ? -1 : nearestIndex(pts, t);
     var p = idx >= 0 ? pts[idx] : null;
     var far = !p || Math.abs(p.t - t) > Math.max(shared.gapMs, shared.step);
+    if (far && t !== null && t < shared.from) state.hoverT = t = null;   // thời điểm đang xem đã trôi khỏi khung: ẩn ô số
     KEYS.forEach(function (k) {
       var el = chartEls[k], g = geom[k];
       var hov = g ? el.svgHost.querySelector('.c-hover') : null;
@@ -1049,6 +1084,11 @@
       (raw ? L.fmtTime(a, true) : L.fmtTime(a) + ' đến ' + L.fmtTime(a + shared.step));
   }
 
+  function updateTableHint() {
+    var wrap = $('tableView').querySelector('.table-wrap');
+    show($('tableHint'), wrap.scrollWidth > wrap.clientWidth + 1);
+  }
+
   function renderTable() {
     var pts = shared.points, n = Math.min(pts.length, state.tableRows), html = '';
     function cell(v, decimals, cls) {
@@ -1056,15 +1096,16 @@
     }
     for (var i = pts.length - 1; i >= pts.length - n; i--) {
       var p = pts[i], lv = L.isNum(p.level) ? p.level : 0;
+      var lack = lv === 0 && !(L.isNum(p.dust) && L.isNum(p.co) && L.isNum(p.co2));   // chưa đo được tiếng ồn thì cột của nó đã để trống
       html += '<tr><td>' + pointTime(p) + '</td>' + cell(p.dust, 0) + cell(p.co, 1) + cell(p.co2, 0) +
         cell(p.noise, 1, ' of-noise') + cell(p.noiseMax, 1, ' of-noise') +
-        '<td><span class="result">' + icon(LEVEL_ICON[lv]) + L.LEVELS[lv].name + '</span></td></tr>';
+        '<td><span class="result">' + (lack ? icon('wait') + 'Thiếu số' : icon(LEVEL_ICON[lv]) + L.LEVELS[lv].name) + '</span></td></tr>';
     }
-    if (!n) html = '<tr><td colspan="7">Chưa có số đo trong khoảng này.</td></tr>';
+    if (!n) html = '<tr><td colspan="7">' + esc(emptyText(shared.from, 'Chưa có số đo trong khoảng này.')) + '</td></tr>';
     setHtml($('tableBody'), html);
     var wrap = $('tableView').querySelector('.table-wrap');
     wrap.classList.toggle('no-noise', !state.hasNoise);
-    show($('tableHint'), wrap.scrollWidth > wrap.clientWidth + 1);
+    updateTableHint();
     var more = $('btnMoreRows');
     if (pts.length > n) setText(more, 'Hiện thêm ' + Math.min(TABLE_STEP, pts.length - n) + ' dòng');
     show(more, pts.length > n);
@@ -1165,16 +1206,20 @@
     }
     for (var i = 0; i < n; i++) {
       var e = events[i], meta = L.METRICS[e.metric];
-      var title = meta.name + (e.level === 2 ? ' vượt ngưỡng, có lúc nguy hại' : ' vượt ngưỡng cảnh báo');
-      var endText = sameDay(e.start, e.end) ? L.fmtTime(e.end) : stamp(e.end);
+      var whole = e.level === 2 && e.end - e.start - e.dangerMs < d.interval / 2;   // nguy hại suốt từ đầu tới cuối
+      var title = meta.name + (whole ? ' ở mức nguy hại' : e.level === 2 ? ' vượt ngưỡng, có lúc nguy hại' : ' vượt ngưỡng cảnh báo');
+      var endText = (sameDay(e.start, e.end) ? '' : fmtShortDate(e.end) + ' ') + L.fmtTime(e.end);
       var going = e.ongoing && d.conn.online, lost = !going && (e.ongoing || e.endedBy === 'gap');
       // Bản ghi đầu tiên tải về đã ở mức cảnh báo: đợt này bắt đầu từ trước đó, không biết đúng lúc nào.
       var headCut = e.start === state.records[0].t && e.start - state.loadedFrom < 2 * d.interval;
       var span = (going ? state.now : e.end) - e.start;
-      var part = e.dangerMs > 0 && span - e.dangerMs > d.interval ? ', trong đó nguy hại ' + L.fmtDuration(e.dangerMs) : '';
-      var when = (headCut ? 'Từ trước ' : going ? 'Từ ' : '') + stamp(e.start) + (going ? ', đang diễn ra' : ' đến ' + endText);
+      var part = e.dangerMs > 0 && !whole ? ', trong đó nguy hại ' + L.fmtDuration(e.dangerMs) : '';
+      var when;
+      if (going) when = (headCut ? 'Từ trước ' : 'Từ ') + stamp(e.start) + ', đang diễn ra';
+      else if (!headCut && stamp(e.start) === stamp(e.end)) when = 'Lúc ' + stamp(e.start);   // gọn trong một phút
+      else when = (headCut ? 'Từ trước ' : '') + stamp(e.start) + ' đến ' + endText;
       if (lost) when += ', sau đó mất dữ liệu';
-      else if (!headCut) when += ' (' + L.fmtDuration(span) + part + ')';
+      else if (!headCut && span > 0) when += ' (' + L.fmtDuration(span) + part + ')';   // chỉ một bản ghi thì không biết dài bao lâu
       if (e.peak !== null) when += '. Cao nhất ' + L.fmtNum(e.peak, meta.decimals) + ' ' + meta.unit;
       if (e.peakInstant !== null && e.peak !== null && Math.round(e.peakInstant) > Math.round(e.peak)) {
         when += ', tức thời tới ' + L.fmtNum(e.peakInstant, 0) + ' ' + meta.unit;
@@ -1185,12 +1230,14 @@
     setHtml($('logList'), html);
     var empty = $('logEmpty');
     if (!events.length) {
-      setText(empty, (L.sliceByTime(state.records, from, state.now).length ? 'Không có lần cảnh báo nào trong ' : 'Chưa có số đo nào trong ') +
-        currentRange().words + '.');
+      var words = currentRange().words;
+      if (!L.sliceByTime(state.records, from, state.now).length) words = emptyText(from, 'Chưa có số đo nào trong ' + words + '.');
+      else words = partlyLoaded(from) ? 'Chưa thấy lần cảnh báo nào trong phần đã tải.' : 'Không có lần cảnh báo nào trong ' + words + '.';
+      setText(empty, words);
     }
     show(empty, !events.length);
     var more = $('btnMoreLog');
-    if (events.length > n) setText(more, 'Xem thêm ' + Math.min(LOG_STEP, events.length - n) + ' lần');
+    if (events.length > n) setText(more, 'Xem thêm ' + Math.min(LOG_STEP, events.length - n) + ' lần cảnh báo');
     show(more, events.length > n);
   }
 
@@ -1227,8 +1274,8 @@
     state.tableRows = TABLE_STEP;
     state.logRows = LOG_STEP;
     state.hoverT = null;
-    renderAll();
     ensureLoaded();
+    renderAll();
   }
 
   function effectiveTheme() {
@@ -1320,7 +1367,7 @@
     $('sampleBar').addEventListener('click', function (ev) {
       var b = ev.target.closest('button[data-scn]');
       if (!b || state.kind !== 'sample' || !state.source) return;
-      state.source.setScenario(b.getAttribute('data-scn') || null, Date.now());
+      state.source.setScenario(b.getAttribute('data-scn') || null, nowMs());
       renderHeader();
     });
     $('btnMoreRows').addEventListener('click', function () {
@@ -1369,8 +1416,12 @@
         renderHistory(derive());
       });
     }
-    if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe($('charts'));
-    else window.addEventListener('resize', onResize);
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(onResize).observe($('charts'));
+      var hintWatch = new ResizeObserver(updateTableHint), wrap = $('tableView').querySelector('.table-wrap');
+      hintWatch.observe(wrap);                     // xoay máy
+      hintWatch.observe(wrap.firstElementChild);   // phông chữ tải về muộn làm bảng rộng ra
+    } else window.addEventListener('resize', onResize);
 
     if (window.matchMedia) {
       var mq = window.matchMedia('(prefers-color-scheme: dark)');
