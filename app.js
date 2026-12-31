@@ -507,8 +507,13 @@
   }
 
   // Chỗ trống trong biểu đồ, bảng và nhật ký phải nói đúng lý do: trang chưa tải xong, tải lỗi, hay trạm thật sự không có số.
+  // Đã lâu trang không hỏi được máy chủ (mất mạng, máy vừa ngủ dậy) thì phần mới nhất cũng là phần chưa tải.
+  function pageBehind() {
+    return state.kind !== 'sample' && state.lastOk !== null &&
+      Date.now() - state.lastOk > Math.max(45, 3 * CFG.refreshSeconds) * SECOND;
+  }
   function partlyLoaded(from) {
-    return state.loadedFrom > from + 2 * MINUTE;
+    return state.loadedFrom > from + 2 * MINUTE || pageBehind();
   }
   function emptyText(from, none) {
     if (state.loading) return 'Đang tải dữ liệu…';
@@ -526,8 +531,7 @@
         detail: state.error.message + ' Trang sẽ tự thử lại sau ' + CFG.refreshSeconds + ' giây.' };
     }
     // Không có số mới vì chính trang này không hỏi được ThingSpeak (mất mạng, máy vừa ngủ dậy): không đổ cho trạm đo.
-    if (d.latest && !d.conn.online && state.lastOk !== null &&
-        Date.now() - state.lastOk > Math.max(45, 3 * CFG.refreshSeconds) * SECOND) {
+    if (d.latest && !d.conn.online && pageBehind()) {
       return { state: 'error', level: null, headline: 'Trang chưa lấy được số mới', causes: [],
         detail: 'Số đang hiện là của lúc ' + L.fmtTime(d.latest.t, true) + ' ngày ' + L.fmtDate(d.latest.t) +
           '. Chưa biết trạm đo còn chạy hay không.' };
@@ -665,7 +669,7 @@
       if (f.simulation && state.kind !== 'sample') notes.push('Thiết bị đang ở chế độ mô phỏng: các số gửi lên là số giả, không phải số đo.');
       if (f.warmup && st.state !== 'warming') notes.push('Cảm biến khí đang làm nóng (khoảng 3 phút sau khi cấp nguồn) nên chưa có số CO và CO₂.');
       if (f.uncalibrated) notes.push('Cảm biến khí chưa được hiệu chuẩn trong không khí sạch, số CO và CO₂ có thể lệch.');
-      if (f.micFault) notes.push('Trạm ' + (micSeen() ? 'không đọc được' : 'chưa nhận được') + ' micro nên chưa có số tiếng ồn.');
+      if (f.micFault) notes.push('Trạm ' + (state.hasNoise ? 'không đọc được' : 'chưa nhận được') + ' micro nên chưa có số tiếng ồn.');
       if (f.dustFault) notes.push('Thiết bị không đọc được cảm biến bụi.');
       if (f.gasFault) notes.push('Thiết bị không thấy tín hiệu của cảm biến khí MQ-7 hoặc MQ-135.');
       if (f.muted) notes.push('Còi trên thiết bị đang tắt tiếng.');
@@ -1123,7 +1127,7 @@
       if (!shared.aggregated) parts.push(unit + ' là một bản ghi của trạm, ' + L.fmtDuration(d.interval) + ' một lần.');
       else if (shared.tailFrom !== null) parts.push(unit + ' là trung bình ' + L.fmtDuration(shared.step) + '; riêng đoạn mới nhất vẽ từng bản ghi.');
       else parts.push(unit + ' là trung bình ' + L.fmtDuration(shared.step) + '.');
-    } else if (d.latest && full) {
+    } else if (d.latest && full && !pageBehind()) {
       parts.push('Không có số đo nào trong ' + currentRange().words + '. Số đo gần nhất lúc ' + L.fmtTime(d.latest.t) + ' ngày ' +
         L.fmtDate(d.latest.t) + (d.latest.t > state.now - 7 * DAY ? ': bấm "7 ngày" để xem lại.' : '.'));
     }
