@@ -18,6 +18,8 @@
 <link rel="stylesheet" media="print" onload="this.media='all'"
   href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="style.css">
+<!-- Biểu tượng trên thẻ trình duyệt: ba đèn xanh, vàng, đỏ giống đèn trên trạm. Viết thẳng ở đây nên không cần thêm file. -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2317212b'/%3E%3Ccircle cx='7.5' cy='16' r='4' fill='%230aac23'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23fbb315'/%3E%3Ccircle cx='24.5' cy='16' r='4' fill='%23dc3c3d'/%3E%3C/svg%3E">
 </head>
 <body>
 
@@ -117,7 +119,7 @@
             <div class="meter-level"></div>
           </div>
           <div id="meterRows"></div>
-          <p class="small meters-note">Bốn thước đo chia sao cho ngưỡng cảnh báo của mọi chỉ số nằm thẳng hàng, nên nhìn là biết chỉ số nào đang gần ngưỡng nhất.</p>
+          <p class="small meters-note"><span>Bốn thước đo chia sao cho ngưỡng cảnh báo của mọi chỉ số nằm thẳng hàng, nên nhìn là biết chỉ số nào đang gần ngưỡng nhất.</span></p>
         </div>
       </section>
 
@@ -143,7 +145,7 @@
         </div>
         <p id="aqiAdvice" class="aqi-advice"></p>
         <p id="aqiBasis" class="small"></p>
-        <p class="small">Đây chỉ là ước tính. VN_AQI đầy đủ còn cần PM10, O₃, SO₂ và NO₂, và trạm này dùng cảm biến giá rẻ chưa so với máy chuẩn.</p>
+        <p class="small">Đây chỉ là ước tính. VN_AQI đầy đủ còn cần PM10, O₃, SO₂ và NO₂, và trạm này dùng cảm biến giá rẻ, số bụi thường thấp hơn số của trạm quan trắc.</p>
       </aside>
     </div>
 
@@ -168,6 +170,7 @@
       </div>
       <div id="charts" class="charts"></div>
       <div id="tableView" class="table-view" hidden>
+        <p id="tableHint" class="small" hidden>Vuốt ngang bảng để xem thêm cột.</p>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -175,9 +178,9 @@
                 <th scope="col">Thời gian</th>
                 <th scope="col" class="r">Bụi mịn (µg/m³)</th>
                 <th scope="col" class="r">CO (ppm)</th>
-                <th scope="col" class="r">CO₂ (ppm)</th>
-                <th scope="col" class="r">Ồn, Leq (dBA)</th>
-                <th scope="col" class="r">Ồn lớn nhất (dBA)</th>
+                <th scope="col" class="r">CO₂ ước tính (ppm)</th>
+                <th scope="col" class="r of-noise">Ồn, Leq (dBA)</th>
+                <th scope="col" class="r of-noise">Ồn lớn nhất (dBA)</th>
                 <th scope="col">Mức chung</th>
               </tr>
             </thead>
@@ -228,7 +231,7 @@
 
   <footer class="foot small">
     <p id="footThresholds"></p>
-    <p>Số đo từ cảm biến giá rẻ chỉ để tham khảo. Bụi mịn (Sharp GP2Y1010) lệch khoảng 30 %. CO₂ là số quy đổi từ cảm biến MQ-135, không phải cảm biến CO₂ thật. CO dưới 20 ppm nằm ngoài khoảng đo ghi trong tài liệu của MQ-7. Tiếng ồn chưa so với máy đo chuẩn.</p>
+    <p>Số đo từ cảm biến giá rẻ chỉ để tham khảo. Số bụi (Sharp GP2Y1010) là phần tăng thêm so với lúc không khí sạch nhất trạm từng gặp, nên 0 không có nghĩa là không có bụi; cảm biến này cũng không tách riêng hạt PM2.5. CO₂ là số quy đổi từ cảm biến MQ-135, không phải cảm biến CO₂ thật. CO dưới 20 ppm nằm ngoài khoảng đo ghi trong tài liệu của MQ-7. Tiếng ồn chưa so với máy đo chuẩn. Giờ trên trang là giờ Việt Nam.</p>
   </footer>
 
 </div>

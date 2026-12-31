@@ -14,16 +14,26 @@
 
   var SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 
+  // Trạm đặt ở Việt Nam nên mọi giờ trên trang là giờ Việt Nam (UTC+7), dù máy người xem để múi giờ nào.
+  var VN_OFFSET = 7 * HOUR;
+  function vnDate(ms) {
+    return new Date(ms + VN_OFFSET);   // đọc bằng các hàm getUTC...
+  }
+  function dayStart(ms) {
+    return Math.floor((ms + VN_OFFSET) / DAY) * DAY - VN_OFFSET;
+  }
+
   // ==========================================================================
   // 1. CHỈ SỐ VÀ NGƯỠNG
   // ==========================================================================
   var METRIC_KEYS = ['dust', 'co', 'co2', 'noise'];
 
   // scaleMin / scaleMax: hai đầu của thước đo trên màn hình (không phải ngưỡng).
+  // note: MQ-135 không đo riêng CO₂, số CO₂ chỉ là quy đổi, nên đi kèm chữ "ước tính" (OLED của trạm cũng ghi "ước").
   var METRICS = {
     dust: { key: 'dust', name: 'Bụi mịn', lower: 'bụi mịn', unit: 'µg/m³', decimals: 0, scaleMin: 0, scaleMax: 160 },
     co: { key: 'co', name: 'Khí CO', lower: 'khí CO', unit: 'ppm', decimals: 1, scaleMin: 0, scaleMax: 52 },
-    co2: { key: 'co2', name: 'Khí CO₂', lower: 'khí CO₂', unit: 'ppm', decimals: 0, scaleMin: 400, scaleMax: 4000 },
+    co2: { key: 'co2', name: 'Khí CO₂', lower: 'khí CO₂', unit: 'ppm', note: 'ước tính', decimals: 0, scaleMin: 400, scaleMax: 4000 },
     noise: { key: 'noise', name: 'Tiếng ồn', lower: 'tiếng ồn', unit: 'dBA', decimals: 0, scaleMin: 30, scaleMax: 100 }
   };
 
@@ -196,22 +206,19 @@
   }
 
   // Thiết bị gửi kèm mức đã xác nhận (field6, field7). Dữ liệu nào thiếu thì tự xét mức tức thời theo ngưỡng.
+  // Mức gửi kèm là mức ở đúng giây gửi, còn số đo là trung bình cả chu kỳ gửi: đợt báo động vừa hạ thì mức đã thấp
+  // mà trung bình vẫn cao. Khi đó lấy mức theo số đo, để con số và chữ trên trang không trái nhau.
   function fillLevels(records, thresholds) {
     for (var i = 0; i < records.length; i++) {
-      var r = records[i];
-      if (!r.levels) {
-        r.levels = {};
-        for (var k = 0; k < METRIC_KEYS.length; k++) {
-          var key = METRIC_KEYS[k];
-          r.levels[key] = instantLevel(r[key], thresholds[key]);
-        }
-        r.levelFromDevice = false;
-      } else if (r.levelFromDevice === undefined) {
-        r.levelFromDevice = true;
+      var r = records[i], fromDevice = !!r.levels, worst = isNum(r.level) ? r.level : 0;
+      if (!fromDevice) r.levels = { dust: 0, co: 0, co2: 0, noise: 0 };
+      if (r.levelFromDevice === undefined) r.levelFromDevice = fromDevice;
+      for (var k = 0; k < METRIC_KEYS.length; k++) {
+        var key = METRIC_KEYS[k];
+        r.levels[key] = Math.max(r.levels[key], instantLevel(r[key], thresholds[key]));
+        if (r.levels[key] > worst) worst = r.levels[key];
       }
-      if (r.level === null || r.level === undefined) {
-        r.level = Math.max(r.levels.dust, r.levels.co, r.levels.co2, r.levels.noise);
-      }
+      r.level = worst;
     }
     return records;
   }
@@ -427,6 +434,7 @@
 
   // VN_AQI giờ, ước tính từ hai thông số trạm này đo được: bụi (NowCast) và CO (trung bình 1 giờ).
   // Chưa đủ 2 giờ dữ liệu thì tạm tính từ trung bình của phần dữ liệu đang có trong giờ vừa qua (provisional).
+  // Không có số bụi thì không tính: một mình CO thấp chưa nói được là không khí tốt.
   function computeAqi(records, nowMs, intervalMs) {
     var out = { aqi: null, band: null, dominant: null, provisional: false, pm: null, co: null };
     var nc = nowcast(hourlyMeans(records, 'dust', nowMs, intervalMs, 12, 0.5));
@@ -448,7 +456,7 @@
       out.aqi = out.pm.aqi;
       out.dominant = 'dust';
     }
-    if (out.co && out.co.aqi !== null && (out.aqi === null || out.co.aqi > out.aqi)) {
+    if (out.aqi !== null && out.co && out.co.aqi !== null && out.co.aqi > out.aqi) {
       out.aqi = out.co.aqi;
       out.dominant = 'co';
     }
@@ -472,7 +480,7 @@
     { name: 'ban đêm', range: '22:00 đến trước 06:00' }
   ];
   function noisePeriodIndex(ms) {
-    var h = new Date(ms).getHours();
+    var h = vnDate(ms).getUTCHours();
     if (h >= 6 && h < 18) return 0;
     if (h >= 18 && h < 22) return 1;
     return 2;
@@ -495,7 +503,7 @@
         limit: ugM3ToPpm(CO_LIMIT_1H_UG, MOLAR.co), limitText: '30.000 µg/Nm³ (26 ppm)', source: 'QCVN 05:2023/BTNMT' },
       { id: 'co8', metric: 'co', label: 'CO, trung bình 8 giờ', windowMs: 8 * HOUR, unit: 'ppm', decimals: 1,
         limit: ugM3ToPpm(CO_LIMIT_8H_UG, MOLAR.co), limitText: '10.000 µg/Nm³ (8,7 ppm)', source: 'QCVN 05:2023/BTNMT' },
-      { id: 'co2_8', metric: 'co2', label: 'CO₂, trung bình 8 giờ', windowMs: 8 * HOUR, unit: 'ppm', decimals: 0,
+      { id: 'co2_8', metric: 'co2', label: 'CO₂ ước tính, trung bình 8 giờ', windowMs: 8 * HOUR, unit: 'ppm', decimals: 0,
         limit: CO2_LIMIT_INDOOR, limitText: '1000 ppm', source: 'TCVN 13521:2022 (trong nhà)' },
       { id: 'noise15', metric: 'noise', label: 'Tiếng ồn, Leq 15 phút', windowMs: 15 * MINUTE, unit: 'dBA', decimals: 0,
         limit: group.limits[period], limitText: group.limits[period] + ' dBA (' + NOISE_PERIODS[period].name + ')',
@@ -522,7 +530,9 @@
   // ==========================================================================
   // Mỗi sự kiện là một quãng liên tục mà MỘT chỉ số ở mức cảnh báo hoặc nguy hại.
   // peak = số đo cao nhất trong quãng đó (với tiếng ồn là Leq, cùng đại lượng với ngưỡng và biểu đồ).
-  // Mất dữ liệu lâu hơn gapMs thì coi như sự kiện kết thúc ở bản ghi cuối trước khi mất.
+  // dangerMs = phần thời gian ở mức nguy hại, vì một quãng thường chỉ có lúc nguy hại chứ không phải cả quãng.
+  // Mất dữ liệu lâu hơn gapMs, hoặc chỉ số đó mất số (tuột dây, máy khởi động lại), thì quãng kết thúc ở số đo cuối
+  // trước khi mất và mang endedBy = 'gap': không được hiểu là đã hết cảnh báo.
   // Hai quãng của cùng một chỉ số cách nhau không quá mergeMs (mặc định 2 phút) được gộp làm một,
   // để lúc số đo chập chờn quanh ngưỡng nhật ký không bị vụn.
   function detectEvents(records, gapMs, mergeMs) {
@@ -530,8 +540,9 @@
     var events = [];
     function push(e) {
       var last = events.length ? events[events.length - 1] : null;
-      if (last && last.metric === e.metric && last.endedBy === 'cleared' && e.start - last.end <= mergeMs) {
+      if (last && last.metric === e.metric && e.start - last.end <= mergeMs) {
         last.end = e.end;
+        last.dangerMs += e.dangerMs;
         last.endedBy = e.endedBy;
         last.ongoing = e.ongoing;
         if (e.level > last.level) last.level = e.level;
@@ -554,12 +565,13 @@
           push(cur);
           cur = null;
         }
-        var lv = r.levels ? r.levels[key] : 0;
+        var lv = r.levels ? r.levels[key] : 0, wasDanger = cur && prev.levels && prev.levels[key] === 2;
         if (lv > 0) {
           if (!cur) {
             cur = { metric: key, start: r.t, end: null, level: lv, peak: null, peakT: null, peakInstant: null,
-              endedBy: null, ongoing: false };
+              dangerMs: 0, endedBy: null, ongoing: false };
           }
+          if (wasDanger) cur.dangerMs += r.t - prev.t;
           if (lv > cur.level) cur.level = lv;
           var v = r[key];
           if (isNum(v) && (cur.peak === null || v > cur.peak)) {
@@ -571,8 +583,11 @@
             cur.peakInstant = r.noiseMax;
           }
         } else if (cur) {
-          cur.end = r.t;
-          cur.endedBy = 'cleared';
+          // Bản ghi đầu tiên sau khi tuột dây vẫn còn số (trung bình vài giây đầu chu kỳ), nên phải xem cả bản ghi kế tiếp.
+          var has = isNum(r[key]), next = records[i + 1];
+          cur.end = has ? r.t : prev.t;
+          cur.endedBy = !has || (next && !isNum(next[key])) ? 'gap' : 'cleared';
+          if (wasDanger) cur.dangerMs += cur.end - prev.t;
           push(cur);
           cur = null;
         }
@@ -620,12 +635,12 @@
     return (neg ? '-' : '') + int + (parts[1] ? ',' + parts[1] : '');
   }
   function fmtTime(ms, withSeconds) {
-    var d = new Date(ms);
-    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (withSeconds ? ':' + pad2(d.getSeconds()) : '');
+    var d = vnDate(ms);
+    return pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + (withSeconds ? ':' + pad2(d.getUTCSeconds()) : '');
   }
   function fmtDate(ms) {
-    var d = new Date(ms);
-    return pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + '/' + d.getFullYear();
+    var d = vnDate(ms);
+    return pad2(d.getUTCDate()) + '/' + pad2(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear();
   }
   function fmtDateTime(ms, withSeconds) {
     return fmtDate(ms) + ' ' + fmtTime(ms, withSeconds);
@@ -683,6 +698,9 @@
     ]
   };
 
+  // Bụi nguy hại mà CO hoặc CO₂ cũng đang cao (khói, cháy) thì không được khuyên đóng cửa sổ: thay bằng câu này.
+  var DUST_ADVICE_WITH_GAS = 'Đeo khẩu trang lọc bụi mịn.';
+
   // Còn nhận được bản ghi trong khoảng max(90 s, 4,5 chu kỳ gửi) thì coi là đang trực tuyến.
   function connectionState(lastT, nowMs, intervalMs) {
     if (!isNum(lastT)) return { online: false, ageMs: null };
@@ -691,7 +709,8 @@
   }
 
   // Câu trạng thái ở đầu trang. latest: bản ghi mới nhất (đã qua fillLevels), hoặc null.
-  function buildStatus(latest, conn, nowMs) {
+  // absent: các chỉ số trạm chưa có cảm biến, ví dụ ['noise'] khi chưa gắn micro. Thiếu số của chúng không bị coi là hỏng.
+  function buildStatus(latest, conn, nowMs, absent) {
     if (!latest) {
       return { state: 'empty', level: null, headline: 'Chưa có dữ liệu', causes: [],
         detail: 'Kênh chưa có bản ghi nào. Cấp nguồn cho trạm đo rồi chờ khoảng 20 giây.' };
@@ -699,7 +718,7 @@
     if (!conn.online) {
       return { state: 'offline', level: null, headline: 'Mất kết nối với trạm đo', causes: [],
         detail: 'Bản ghi cuối lúc ' + fmtTime(latest.t, true) + ' ngày ' + fmtDate(latest.t) + ' (' + fmtAgo(conn.ageMs) +
-          '). Kiểm tra nguồn điện và WiFi của thiết bị.' };
+          '). Trạm đang tắt hoặc mất mạng, các số bên dưới là số cũ.' };
     }
     var flags = parseFlags(latest.flags), causes = [], worst = 0, i, key;
     for (i = 0; i < METRIC_KEYS.length; i++) {
@@ -710,8 +729,11 @@
     }
     if (isNum(latest.level) && latest.level > worst) worst = latest.level;
     if (worst === 0) {
-      // Thiếu số vì cảm biến hỏng hoặc chưa gắn (không tính CO, CO2 lúc đang làm nóng): không bật đèn xanh.
-      var missing = METRIC_KEYS.filter(function (k) {
+      // Thiếu số vì cảm biến hỏng (không tính CO, CO2 lúc đang làm nóng): không bật đèn xanh.
+      var used = METRIC_KEYS.filter(function (k) {
+        return isNum(latest[k]) || !absent || absent.indexOf(k) < 0;
+      });
+      var missing = used.filter(function (k) {
         return !isNum(latest[k]);
       });
       var broken = missing.filter(function (k) {
@@ -719,14 +741,21 @@
       });
       if (broken.length) {
         return { state: 'partial', level: 0, causes: [],
-          headline: missing.length === METRIC_KEYS.length ? 'Trạm chưa có số đo nào' : 'Trạm đang thiếu số đo',
+          headline: missing.length === used.length ? 'Trạm chưa có số đo nào' : 'Trạm đang thiếu số đo',
           detail: 'Chưa có số của ' + joinNames(missing.map(function (k) {
             return METRICS[k].lower;
-          })) + '.' + (missing.length < METRIC_KEYS.length ? ' Các chỉ số còn lại dưới ngưỡng cảnh báo.' : '') };
+          })) + '.' + (missing.length < used.length ? ' Các chỉ số còn lại dưới ngưỡng cảnh báo.' : '') };
       }
-      var detail = 'Cả bốn chỉ số đều dưới ngưỡng cảnh báo.';
-      if (flags.warmup) detail = 'Bụi và tiếng ồn dưới ngưỡng cảnh báo. Cảm biến khí đang làm nóng nên chưa có số CO và CO₂.';
-      return { state: 'good', level: 0, headline: 'Không khí và tiếng ồn đang ở mức tốt', detail: detail, causes: [] };
+      var noise = used.indexOf('noise') >= 0;
+      if (missing.length) {
+        // Vừa cấp nguồn: chưa biết CO và CO2 nên chưa được nói là không khí tốt (đèn trên trạm lúc này cũng chưa xanh lá).
+        return { state: 'warming', level: 0, causes: [], headline: 'Trạm vừa bật, cảm biến khí đang làm nóng',
+          detail: 'Khoảng 3 phút sau khi cấp nguồn mới có số CO và CO₂. ' + (noise ? 'Bụi mịn và tiếng ồn' : 'Bụi mịn') +
+            ' đang dưới ngưỡng cảnh báo.' };
+      }
+      return { state: 'good', level: 0, causes: [],
+        headline: noise ? 'Không khí và tiếng ồn đang ở mức tốt' : 'Không khí đang ở mức tốt',
+        detail: noise ? 'Cả bốn chỉ số đều dưới ngưỡng cảnh báo.' : 'Bụi mịn, CO và CO₂ đều dưới ngưỡng cảnh báo.' };
     }
     var top = causes.filter(function (c) {
       return c.level === worst;
@@ -735,14 +764,18 @@
       return METRICS[c.metric].lower;
     }));
     var headline = worst === 2 ? 'Nguy hại: ' + names + ' ở mức nguy hại' : 'Cảnh báo: ' + names + ' vượt ngưỡng';
-    var advice = top.map(function (c) {
-      return ADVICE[c.metric][worst];
-    }).join(' ');
-    return { state: worst === 2 ? 'danger' : 'warn', level: worst, headline: headline, detail: advice, causes: causes };
+    // CO nguy hiểm nhất nên luôn nói trước, kể cả khi chỉ số khác đang ở mức cao hơn.
+    var lvCo = latest.levels ? latest.levels.co : 0, gas = lvCo > 0 || (latest.levels && latest.levels.co2 > 0);
+    var advice = lvCo > 0 ? [ADVICE.co[lvCo]] : [];
+    top.forEach(function (c) {
+      if (c.metric === 'co') return;
+      advice.push(c.metric === 'dust' && worst === 2 && gas ? DUST_ADVICE_WITH_GAS : ADVICE[c.metric][worst]);
+    });
+    return { state: worst === 2 ? 'danger' : 'warn', level: worst, headline: headline, detail: advice.join(' '), causes: causes };
   }
 
   return {
-    SECOND: SECOND, MINUTE: MINUTE, HOUR: HOUR, DAY: DAY,
+    SECOND: SECOND, MINUTE: MINUTE, HOUR: HOUR, DAY: DAY, dayStart: dayStart,
     METRIC_KEYS: METRIC_KEYS, METRICS: METRICS, DEFAULT_THRESHOLDS: DEFAULT_THRESHOLDS, LEVELS: LEVELS, FLAG: FLAG,
     isNum: isNum, instantLevel: instantLevel, levelWithHysteresis: levelWithHysteresis, LevelTracker: LevelTracker,
     packLevels: packLevels, unpackLevels: unpackLevels, parseFlags: parseFlags,
@@ -754,6 +787,6 @@
     NOISE_GROUPS: NOISE_GROUPS, NOISE_PERIODS: NOISE_PERIODS, noisePeriodIndex: noisePeriodIndex, standardRows: standardRows,
     detectEvents: detectEvents, WARN_POS: WARN_POS, DANGER_POS: DANGER_POS, scalePos: scalePos,
     fmtNum: fmtNum, fmtTime: fmtTime, fmtDate: fmtDate, fmtDateTime: fmtDateTime, fmtDuration: fmtDuration, fmtAgo: fmtAgo,
-    fmtUtcParam: fmtUtcParam, joinNames: joinNames, ADVICE: ADVICE, connectionState: connectionState, buildStatus: buildStatus
+    fmtUtcParam: fmtUtcParam, joinNames: joinNames, ADVICE: ADVICE, DUST_ADVICE_WITH_GAS: DUST_ADVICE_WITH_GAS, connectionState: connectionState, buildStatus: buildStatus
   };
 });

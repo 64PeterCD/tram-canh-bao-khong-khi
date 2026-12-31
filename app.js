@@ -8,9 +8,12 @@
   'use strict';
 
   var L = window.Logic, S = window.Sim;
-  if (!L || !S) {
-    var h = document.getElementById('headline');
-    if (h) h.textContent = 'Thiếu file logic.js hoặc sim.js. Hãy để nguyên cả thư mục dashboard, đừng tách riêng file index.html.';
+  if (!L || !S || !window.DASHBOARD_CONFIG) {
+    var h = document.getElementById('headline'), line = document.getElementById('sourceLine');
+    if (h) h.textContent = 'Trang tải chưa đủ, hãy tải lại trang.';
+    if (line) {
+      line.textContent = 'Nếu vẫn vậy thì ' + (!L || !S ? 'thiếu file logic.js hoặc sim.js' : 'file config.js bị thiếu hoặc sai dấu phẩy, dấu nháy') + '.';
+    }
     return;
   }
 
@@ -67,14 +70,9 @@
       localStorage.setItem('dt3.' + key, value);
     } catch (e) { /* trình duyệt chặn lưu: bỏ qua */ }
   }
+  var dayStart = L.dayStart;
   function sameDay(a, b) {
-    var x = new Date(a), y = new Date(b);
-    return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
-  }
-  function dayStart(ms) {
-    var d = new Date(ms);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
+    return dayStart(a) === dayStart(b);
   }
   function fmtShortDate(ms) {
     return L.fmtDate(ms).slice(0, 5);   // dd/mm
@@ -133,6 +131,11 @@
     polling: false,
     pollTimer: null,
     error: null,
+    olderError: null,       // lỗi khi tải phần cũ hơn: để riêng, vì lần cập nhật sau đó thành công sẽ xoá error
+    lastOk: null,           // lúc cập nhật thành công gần nhất (theo đồng hồ máy này)
+    skew: 0,                // đồng hồ máy này nhanh hơn giờ của ThingSpeak bao nhiêu ms (0 = coi như đúng)
+    lastSeen: null,         // bản ghi cuối của kênh, dùng khi 24 giờ qua trạm không gửi gì
+    hasNoise: false,        // đã từng thấy số tiếng ồn hay chưa
     rangeMs: DAY,
     view: 'chart',
     zone: CFG.noiseZone,
@@ -147,7 +150,8 @@
   // ==========================================================================
   // NGUỒN DỮ LIỆU
   // ==========================================================================
-  // Mọi nguồn có chung: load(fromMs, toMs) -> Promise<bản ghi trong khoảng>. toMs = null nghĩa là "đến bây giờ".
+  // Mọi nguồn có chung: load(fromMs, toMs, limitS) -> Promise<bản ghi trong khoảng>. toMs = null nghĩa là "đến bây giờ",
+  // limitS là số giây chờ tối đa của mỗi lần hỏi.
 
   // ThingSpeak, hoặc máy chủ thử (tools/server.js) vốn giả lập đúng API đọc của ThingSpeak.
   function createRemoteSource(kind) {
@@ -155,7 +159,7 @@
     var chan = kind === 'thingspeak' ? CFG.channelId : 'local';
     var where = kind === 'thingspeak' ? 'ThingSpeak' : 'Máy chủ thử';
 
-    function get(params) {
+    function get(params, limitS) {
       var q = Object.keys(params).map(function (k) {
         return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
       });
@@ -164,7 +168,7 @@
       var ctl = typeof AbortController === 'function' ? new AbortController() : null;
       var timer = setTimeout(function () {
         if (ctl) ctl.abort();
-      }, 20000);
+      }, limitS * SECOND);
       return fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined }).then(function (res) {
         return res.text().then(function (text) {
           var body = text.trim();
@@ -189,7 +193,7 @@
       }, function (err) {
         clearTimeout(timer);
         if (err && err.friendly) throw err;
-        if (err && err.name === 'AbortError') throw friendly(where + ' trả lời quá chậm (quá 20 giây).');
+        if (err && err.name === 'AbortError') throw friendly(where + ' trả lời quá chậm (quá ' + limitS + ' giây).');
         throw friendly(kind === 'thingspeak'
           ? 'Không kết nối được tới ThingSpeak. Kiểm tra mạng Internet của máy này.'
           : 'Không kết nối được tới máy chủ thử. Kiểm tra cửa sổ đang chạy lệnh node tools/server.js.');
@@ -198,12 +202,12 @@
 
     // ThingSpeak trả tối đa 8000 bản ghi CUỐI của khoảng thời gian được hỏi.
     // Khoảng nào dài hơn thế (7 ngày ở chu kỳ 20 giây là khoảng 30.000 bản ghi) thì hỏi lùi dần về quá khứ.
-    function load(fromMs, toMs) {
+    function load(fromMs, toMs, limitS) {
       var all = [], end = toMs, rounds = 0;
       function step() {
         var p = { results: PAGE_SIZE, start: L.fmtUtcParam(fromMs) };
         if (end !== null) p.end = L.fmtUtcParam(end);
-        return get(p).then(function (json) {
+        return get(p, limitS).then(function (json) {
           var recs = L.parseFeeds(json);
           all = all.length ? L.mergeRecords(recs, all) : recs;
           rounds++;
@@ -215,7 +219,12 @@
       return step();
     }
 
-    return { kind: kind, load: load };
+    // Bản ghi cuối cùng của kênh, dù cũ bao lâu (không kèm start thì ThingSpeak không giới hạn thời gian).
+    function last() {
+      return get({ results: 1 }, 20).then(L.parseFeeds);
+    }
+
+    return { kind: kind, load: load, last: last };
   }
 
   // Dữ liệu mẫu: trạm đo giả lập chạy ngay trong trình duyệt (sim.js). Mọi con số đều là số giả.
@@ -299,13 +308,47 @@
     });
   }
 
+  function nowMs() {
+    return Date.now() - state.skew;
+  }
+
+  // Đồng hồ máy người xem có thể sai. Bản ghi mới không thể già hơn quãng từ lần hỏi trước, cũng không thể nằm ở
+  // tương lai; gặp như vậy thì lấy độ lệch đó trừ ra khỏi mọi phép tính giờ của trang.
+  function learnClock(recs) {
+    var now = Date.now(), gap = state.lastOk === null ? Infinity : now - state.lastOk;
+    state.lastOk = now;
+    if (!recs.length) return;
+    var age = now - recs[recs.length - 1].t;
+    if (age < -5 * SECOND || age > gap + 30 * SECOND) state.skew = age;
+    else if (gap < MINUTE) state.skew = 0;
+  }
+
+  // Hỏi số mới. Chưa có bản ghi nào mà hỏi ra trống thì hỏi thêm bản ghi cuối của kênh, để nói được trạm tắt từ lúc nào.
+  function fetchNew() {
+    var gen = state.gen, src = state.source;
+    var newest = state.records.length ? state.records[state.records.length - 1] : state.lastSeen;
+    var from = newest ? newest.t + SECOND : state.loadedFrom;
+    return src.load(from, null, nowMs() - from > HOUR ? 60 : 20).then(function (recs) {
+      if (recs.length || newest || !src.last) return recs;
+      return src.last().then(function (one) {
+        if (gen === state.gen && one.length) state.lastSeen = L.fillLevels(one, TH)[0];
+        return recs;
+      });
+    });
+  }
+
   function addRecords(recs) {
     if (!recs || !recs.length) return;
+    if (!state.hasNoise) {
+      state.hasNoise = recs.some(function (r) {
+        return L.isNum(r.noise);
+      });
+    }
     var cur = state.records;
     if (!cur.length) cur = recs;
     else if (recs[0].t > cur[cur.length - 1].t) cur = cur.concat(recs);
     else cur = L.mergeRecords(cur, recs);
-    var cut = L.lowerBound(cur, Date.now() - KEEP_MS);
+    var cut = L.lowerBound(cur, nowMs() - KEEP_MS);
     state.records = L.fillLevels(cut > 0 ? cur.slice(cut) : cur, TH);
   }
 
@@ -317,6 +360,11 @@
     state.source = kind === 'sample' ? createSampleSource() : createRemoteSource(kind);
     state.records = [];
     state.error = null;
+    state.olderError = null;
+    state.lastOk = null;
+    state.skew = 0;
+    state.lastSeen = null;
+    state.hasNoise = false;
     state.loading = true;
     state.loadingOlder = false;
     state.polling = false;
@@ -324,12 +372,13 @@
     state.hoverT = null;
     state.tableRows = TABLE_STEP;
     state.logRows = LOG_STEP;
-    state.now = Date.now();
-    state.loadedFrom = state.now - Math.max(state.rangeMs, DAY);   // bảng quy chuẩn và VN_AQI cần đủ 24 giờ
+    state.now = nowMs();
+    state.loadedFrom = state.now - DAY;   // bảng quy chuẩn và VN_AQI cần đủ 24 giờ; phần cũ hơn để ensureLoaded() tải tiếp
     renderAll();
-    state.source.load(state.loadedFrom, null).then(function (recs) {
+    fetchNew().then(function (recs) {
       if (gen !== state.gen) return;
       state.loading = false;
+      learnClock(recs);
       addRecords(recs);
       renderAll();
       schedulePoll();
@@ -352,16 +401,17 @@
   function pollNow() {
     if (state.polling || state.loading || !state.source || state.kind === 'sample') return;
     var gen = state.gen;
-    var last = state.records.length ? state.records[state.records.length - 1].t : null;
     state.polling = true;
     clearTimeout(state.pollTimer);
-    state.source.load(last === null ? state.loadedFrom : last + SECOND, null).then(function (recs) {
+    fetchNew().then(function (recs) {
       if (gen !== state.gen) return;
       state.polling = false;
       state.error = null;
+      learnClock(recs);
       addRecords(recs);
       renderAll();
       schedulePoll();
+      ensureLoaded();   // phần cũ lần trước tải lỗi thì thử lại
     }, function (err) {
       if (gen !== state.gen) return;
       state.polling = false;
@@ -371,31 +421,35 @@
     });
   }
 
-  // Người xem chọn khoảng thời gian dài hơn phần đã tải: tải thêm phần cũ hơn.
+  // Người xem chọn khoảng thời gian dài hơn phần đã tải: tải thêm phần cũ hơn, lùi dần từng ngày để lỡ có lỗi
+  // giữa chừng thì phần đã tải không mất.
   function ensureLoaded() {
     if (!state.source || state.loading || state.loadingOlder || state.loadedFrom === null) return;
-    var need = Date.now() - Math.max(state.rangeMs, DAY);
+    var need = nowMs() - Math.max(state.rangeMs, DAY);
     if (need >= state.loadedFrom - MINUTE) return;
+    need = Math.max(need, state.loadedFrom - DAY);
     var gen = state.gen, to = state.loadedFrom - SECOND;
     state.loadingOlder = true;
     renderHistoryNote(derive());
-    state.source.load(need, to).then(function (recs) {
+    state.source.load(need, to, 60).then(function (recs) {
       if (gen !== state.gen) return;
       state.loadingOlder = false;
+      state.olderError = null;
       state.loadedFrom = need;
       addRecords(recs);
       renderAll();
+      ensureLoaded();
     }, function (err) {
       if (gen !== state.gen) return;
       state.loadingOlder = false;
-      state.error = err;
+      state.olderError = err;
       renderAll();
     });
   }
 
   function tick() {
     if (!state.kind) return;
-    state.now = Date.now();
+    state.now = nowMs();
     if (state.kind === 'sample' && state.source && !state.loading) {
       var recs = state.source.pollSync(state.now);
       if (recs.length) {
@@ -412,7 +466,7 @@
   // ==========================================================================
   function derive() {
     var recs = state.records;
-    var latest = recs.length ? recs[recs.length - 1] : null;
+    var latest = recs.length ? recs[recs.length - 1] : state.lastSeen;
     var interval = L.typicalIntervalMs(recs);
     return { latest: latest, interval: interval, conn: L.connectionState(latest ? latest.t : null, state.now, interval) };
   }
@@ -420,6 +474,11 @@
   function currentRange() {
     for (var i = 0; i < RANGES.length; i++) if (RANGES[i].ms === state.rangeMs) return RANGES[i];
     return RANGES[2];
+  }
+
+  // Trạm báo không có micro và chưa từng gửi số tiếng ồn nào: là chưa gắn micro, không phải trạm đang hỏng.
+  function absentMetrics(d) {
+    return d.latest && !state.hasNoise && L.parseFlags(d.latest.flags).micFault ? ['noise'] : [];
   }
 
   function currentStatus(d) {
@@ -430,15 +489,17 @@
       return { state: 'error', level: null, headline: 'Không tải được dữ liệu', causes: [],
         detail: state.error.message + ' Trang sẽ tự thử lại sau ' + CFG.refreshSeconds + ' giây.' };
     }
-    var st = L.buildStatus(d.latest, d.conn, state.now);
-    if (st.state === 'empty') {
-      var span = L.fmtDuration(Math.max(state.rangeMs, DAY));
-      if (state.kind === 'local') {
-        st.detail = 'Máy chủ thử chưa nhận được bản ghi nào trong ' + span + ' qua. Mở thêm một cửa sổ lệnh và chạy: ' +
-          'node tools/virtual-device.js --history 24, hoặc cấp nguồn cho mạch thật đã nạp địa chỉ của máy này.';
-      } else {
-        st.detail = 'Kênh không có bản ghi nào trong ' + span + ' qua. Cấp nguồn cho trạm đo rồi chờ khoảng 20 giây.';
-      }
+    // Không có số mới vì chính trang này không hỏi được ThingSpeak (mất mạng, máy vừa ngủ dậy): không đổ cho trạm đo.
+    if (d.latest && !d.conn.online && state.lastOk !== null &&
+        Date.now() - state.lastOk > Math.max(45, 3 * CFG.refreshSeconds) * SECOND) {
+      return { state: 'error', level: null, headline: 'Trang chưa lấy được số mới', causes: [],
+        detail: 'Số đang hiện là của lúc ' + L.fmtTime(d.latest.t, true) + ' ngày ' + L.fmtDate(d.latest.t) +
+          '. Chưa biết trạm đo còn chạy hay không.' };
+    }
+    var st = L.buildStatus(d.latest, d.conn, state.now, absentMetrics(d));
+    if (st.state === 'empty' && state.kind === 'local') {
+      st.detail = 'Máy chủ thử chưa nhận được bản ghi nào. Mở thêm một cửa sổ lệnh và chạy: ' +
+        'node tools/virtual-device.js --history 24, hoặc cấp nguồn cho mạch thật đã nạp địa chỉ của máy này.';
     }
     return st;
   }
@@ -448,7 +509,7 @@
   // ==========================================================================
   function renderHeader() {
     setText($('stationName'), CFG.stationName);
-    var line, every = ' Trang tự hỏi số mới ' + CFG.refreshSeconds + ' giây một lần.';
+    var line, every = ' Trang tự cập nhật ' + CFG.refreshSeconds + ' giây một lần.';
     if (state.kind === 'thingspeak') line = 'Số đo đọc từ ThingSpeak, kênh ' + CFG.channelId + '.' + every;
     else if (state.kind === 'local') line = 'Số đo đọc từ máy chủ thử ' + (CFG.server || location.host) + '.' + every;
     else if (state.kind === 'sample') {
@@ -490,7 +551,7 @@
     KEYS.forEach(function (k) {
       var meta = L.METRICS[k], th = TH[k];
       html += '<div class="meter" data-key="' + k + '" data-level="0">' +
-        '<div class="meter-name">' + esc(meta.name) + '</div>' +
+        '<div class="meter-name">' + esc(meta.name) + (meta.note ? '<span class="meter-note">' + esc(meta.note) + '</span>' : '') + '</div>' +
         '<div class="meter-value"><span class="num">--</span><span class="unit">' + esc(meta.unit) + '</span></div>' +
         '<div class="meter-scale">' +
           '<div class="track" role="img"><span class="fill"></span>' +
@@ -533,18 +594,18 @@
       show(row.tip, pos !== null);
       var chip = '', spoken;
       if (!d.latest) spoken = 'chưa có số đo';
-      else if (!live) {
-        chip = icon('off') + 'Số cũ';
-        spoken = has ? L.fmtNum(v, meta.decimals) + ' ' + meta.unit + ', số cũ vì đang mất kết nối' : 'chưa có số đo';
-      } else if (!has) {
+      else if (!has) {
         chip = icon('wait') + 'Chưa có số';
         spoken = 'chưa có số đo';
+      } else if (!live) {
+        chip = icon('off') + 'Số cũ';
+        spoken = L.fmtNum(v, meta.decimals) + ' ' + meta.unit + ', số cũ';
       } else {
         chip = icon(LEVEL_ICON[lv]) + L.LEVELS[lv].name;
         spoken = L.fmtNum(v, meta.decimals) + ' ' + meta.unit + ', mức ' + L.LEVELS[lv].name.toLowerCase();
       }
       setHtml(row.level, chip);
-      var label = meta.name + ': ' + spoken + '. Ngưỡng cảnh báo ' + fmtThreshold(th.warn) + ', ngưỡng nguy hại ' +
+      var label = meta.name + (meta.note ? ' ' + meta.note : '') + ': ' + spoken + '. Ngưỡng cảnh báo ' + fmtThreshold(th.warn) + ', ngưỡng nguy hại ' +
         fmtThreshold(th.danger) + ' ' + meta.unit + '.';
       if (row.track.getAttribute('aria-label') !== label) row.track.setAttribute('aria-label', label);
     });
@@ -557,7 +618,7 @@
     setText($('headline'), st.headline);
     setText($('detail'), st.detail || '');
 
-    var live = st.state === 'good' || st.state === 'partial' || st.state === 'warn' || st.state === 'danger';
+    var live = st.level !== null;   // đang nhận số đều
     var upd = $('updated');
     if (live) setText(upd, 'Cập nhật lúc ' + L.fmtTime(d.latest.t, true) + ' (' + L.fmtAgo(d.conn.ageMs) + ')');
     show(upd, live);
@@ -566,9 +627,9 @@
     if (live) {
       var f = L.parseFlags(d.latest.flags);
       if (f.simulation && state.kind !== 'sample') notes.push('Thiết bị đang ở chế độ mô phỏng: các số gửi lên là số giả, không phải số đo.');
-      if (f.warmup && st.state !== 'good') notes.push('Cảm biến khí đang làm nóng (khoảng 3 phút sau khi cấp nguồn) nên chưa có số CO và CO₂.');
+      if (f.warmup && st.state !== 'warming') notes.push('Cảm biến khí đang làm nóng (khoảng 3 phút sau khi cấp nguồn) nên chưa có số CO và CO₂.');
       if (f.uncalibrated) notes.push('Cảm biến khí chưa được hiệu chuẩn trong không khí sạch, số CO và CO₂ có thể lệch.');
-      if (f.micFault) notes.push('Thiết bị không đọc được micro nên chưa có số tiếng ồn.');
+      if (f.micFault) notes.push('Trạm ' + (state.hasNoise ? 'không đọc được' : 'chưa nhận được') + ' micro nên chưa có số tiếng ồn.');
       if (f.dustFault) notes.push('Thiết bị không đọc được cảm biến bụi.');
       if (f.gasFault) notes.push('Thiết bị không thấy tín hiệu của cảm biến khí MQ-7 hoặc MQ-135.');
       if (f.muted) notes.push('Còi trên thiết bị đang tắt tiếng.');
@@ -580,7 +641,7 @@
 
     var fe = $('fetchError');
     var showErr = !!state.error && !!d.latest;
-    if (showErr) setText(fe, 'Lần hỏi số mới gần nhất bị lỗi: ' + state.error.message + ' Trang sẽ tự thử lại.');
+    if (showErr) setText(fe, 'Lần cập nhật gần nhất bị lỗi: ' + state.error.message + ' Trang sẽ tự thử lại.');
     show(fe, showErr);
 
     renderMeters(d, live);
@@ -601,7 +662,9 @@
   var AQI_BOUNDS = [0, 50, 100, 150, 200, 300, 500];
 
   function renderAqi(d) {
-    var q = L.computeAqi(state.records, state.now, d.interval);
+    // Trạm mất kết nối thì chốt con số ở bản ghi cuối; tính theo giờ hiện tại thì số tự nhảy dù không có số đo mới.
+    var stale = !!d.latest && !d.conn.online;
+    var q = L.computeAqi(state.records, stale ? d.latest.t : state.now, d.interval);
     var sw = $('aqiSwatch'), marker = $('aqiMarker');
     if (q.aqi === null) {
       setText($('aqiNum'), '--');
@@ -609,7 +672,7 @@
       show(sw, false);
       show(marker, false);
       setText($('aqiAdvice'), '');
-      setText($('aqiBasis'), 'Cần ít nhất vài phút số đo bụi mịn hoặc CO trong giờ vừa qua.');
+      setText($('aqiBasis'), 'Cần ít nhất vài phút số đo bụi mịn trong giờ vừa qua.');
       return;
     }
     setText($('aqiNum'), String(q.aqi));
@@ -621,15 +684,18 @@
     var pos = (i + (q.aqi - AQI_BOUNDS[i]) / (AQI_BOUNDS[i + 1] - AQI_BOUNDS[i])) / 6;
     marker.style.left = (Math.min(1, Math.max(0, pos)) * 100).toFixed(1) + '%';
     show(marker, true);
-    setText($('aqiAdvice'), q.band.advice);
+    var lv = d.latest.levels, advice = q.band.advice;
+    if (stale) advice = 'Số cũ, tính đến bản ghi cuối lúc ' + L.fmtTime(d.latest.t) + ' ngày ' + L.fmtDate(d.latest.t) + '.';
+    else if (lv.dust || lv.co || lv.co2) advice = 'Đây là trung bình của thời gian vừa qua, không phải tình trạng lúc này.';
+    setText($('aqiAdvice'), advice);
 
     var parts = [];
     if (q.pm) {
-      parts.push((q.pm.basis === 'nowcast' ? 'bụi mịn theo NowCast 12 giờ là ' : 'bụi mịn trung bình ' + q.pm.minutes + ' phút gần nhất là ') +
+      parts.push((q.pm.basis === 'nowcast' ? 'bụi mịn theo NowCast 12 giờ là ' : 'bụi mịn trung bình ' + q.pm.minutes + ' phút có số trong 1 giờ qua là ') +
         L.fmtNum(q.pm.value, 0) + ' µg/m³, ứng với AQI ' + q.pm.aqi);
     }
     if (q.co) {
-      parts.push('CO trung bình ' + (q.co.minutes >= 59 ? '1 giờ' : q.co.minutes + ' phút gần nhất') + ' là ' +
+      parts.push('CO trung bình ' + (q.co.minutes >= 59 ? '1 giờ' : q.co.minutes + ' phút có số trong 1 giờ qua') + ' là ' +
         L.fmtNum(q.co.value, 1) + ' ppm, ứng với AQI ' + q.co.aqi);
     }
     var text = 'Cách tính: ' + parts.join('; ') + '.' + (parts.length > 1 ? ' VN_AQI lấy số lớn hơn.' : '');
@@ -650,7 +716,7 @@
     KEYS.forEach(function (k) {
       var meta = L.METRICS[k];
       html += '<figure class="chart" data-key="' + k + '">' +
-        '<figcaption><span class="chart-title">' + esc(meta.name) + '</span><span class="chart-unit">' + esc(meta.unit) + '</span>' +
+        '<figcaption><span class="chart-title">' + esc(meta.name) + '</span><span class="chart-unit">' + esc(meta.unit + (meta.note ? ', ' + meta.note : '')) + '</span>' +
           '<span class="chart-peak"></span></figcaption>' +
         '<div class="plot" tabindex="0" role="img"><div class="svg-host"></div><div class="tip-box" hidden></div></div>' +
       '</figure>';
@@ -685,7 +751,7 @@
     return { step: step, max: max, values: values };
   }
 
-  // Các mốc trên trục thời gian, bám theo giờ địa phương (00:00, 03:00, ...).
+  // Các mốc trên trục thời gian, bám theo giờ Việt Nam (00:00, 03:00, ...).
   function timeTicks(from, to, maxCount) {
     var step = TIME_STEPS[TIME_STEPS.length - 1];
     for (var i = 0; i < TIME_STEPS.length; i++) {
@@ -776,20 +842,28 @@
     // 3. Trục thời gian
     var tt = timeTicks(from, to, Math.max(2, Math.floor(pw / 58)));
     tt.values.forEach(function (t) {
-      var x = X(t), dt = new Date(t);
-      var midnight = dt.getHours() === 0 && dt.getMinutes() === 0;
+      var x = X(t), midnight = dayStart(t) === t;
       var anchor = x > W - m.r - 18 ? 'end' : x < m.l + 18 ? 'start' : 'middle';
       s.push('<line class="c-axis" x1="' + f(x) + '" x2="' + f(x) + '" y1="' + yb + '" y2="' + (yb + 4) + '"/>');
       s.push('<text class="c-tick" x="' + f(x) + '" y="' + (H - 5) + '" text-anchor="' + anchor + '">' +
         (tt.step >= DAY || midnight ? fmtShortDate(t) : L.fmtTime(t)) + '</text>');
     });
 
-    // 4. Hai ngưỡng: nét đứt, có tên và con số ngay trên đường
-    [['Cảnh báo', th.warn], ['Nguy hại', th.danger]].forEach(function (p) {
-      var y = Y(p[1]);
+    // 4. Hai ngưỡng: nét đứt, có tên và con số ngay trên đường. Vẽ hai vạch trước rồi mới tới chữ, để vạch không gạch
+    //    qua chữ. Sau một đỉnh cao, trục giãn ra làm hai vạch sát nhau: khi đó gộp thành một nhãn đặt trên vạch cao hơn.
+    var yWarn = Y(th.warn), yDanger = Y(th.danger);
+    function thresholdLabel(y, text) {
+      s.push('<text class="c-thr-label" x="' + (m.l + 5) + '" y="' + f(y - 5) + '">' + text + '</text>');
+    }
+    [yWarn, yDanger].forEach(function (y) {
       s.push('<line class="c-thr" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + f(y) + '" y2="' + f(y) + '"/>');
-      s.push('<text class="c-thr-label" x="' + (m.l + 5) + '" y="' + f(y - 5) + '">' + p[0] + ' ' + fmtThreshold(p[1]) + '</text>');
     });
+    if (yWarn - yDanger < 16) {
+      thresholdLabel(yDanger, 'Nguy hại ' + fmtThreshold(th.danger) + ', cảnh báo ' + fmtThreshold(th.warn));
+    } else {
+      thresholdLabel(yWarn, 'Cảnh báo ' + fmtThreshold(th.warn));
+      thresholdLabel(yDanger, 'Nguy hại ' + fmtThreshold(th.danger));
+    }
 
     // 5a. Vùng dao động: khi mỗi điểm là trung bình của một ô thời gian, tô nhạt từ số thấp nhất đến số cao nhất
     //     trong ô đó, để những đỉnh ngắn (thứ làm trạm báo động) không bị đường trung bình che mất.
@@ -848,7 +922,7 @@
       s.push('<circle class="c-dot" cx="' + f(c[0]) + '" cy="' + f(c[1]) + '" r="1.8"/>');
     });
     if (endPt) s.push('<circle class="c-end" cx="' + f(endPt[0]) + '" cy="' + f(endPt[1]) + '" r="3.5"/>');
-    else s.push('<text class="c-empty" x="' + f(m.l + pw / 2) + '" y="' + f(m.t + ph / 2) + '" text-anchor="middle">Chưa có số đo trong khoảng này</text>');
+    else s.push('<text class="c-empty" x="' + f(m.l + pw / 2) + '" y="' + f(yb - 14) + '" text-anchor="middle">Chưa có số đo trong khoảng này</text>');
 
     // 6. Lớp rê chuột: vạch đứng và chấm, được dời chỗ trong updateHover()
     s.push('<g class="c-hover" visibility="hidden"><line class="c-cross" y1="' + m.t + '" y2="' + yb + '"/><circle class="c-hover-dot" r="4"/></g>');
@@ -927,13 +1001,11 @@
       hov.setAttribute('visibility', 'visible');
       el.tip.innerHTML = tipHtml(k, far ? null : p, at);
       show(el.tip, true);
-      if (x < g.m.l + g.pw * 0.58) {
-        el.tip.style.left = Math.round(x + 12) + 'px';
-        el.tip.style.right = 'auto';
-      } else {
-        el.tip.style.left = 'auto';
-        el.tip.style.right = Math.round(g.W - x + 12) + 'px';
-      }
+      // Đặt ô số về phía còn rộng hơn và không cho rộng quá chỗ đó, để không tràn khỏi màn hình điện thoại.
+      var room = Math.max(x, g.W - x) - 12, toRight = g.W - x >= x;
+      el.tip.style.left = toRight ? Math.round(x + 12) + 'px' : 'auto';
+      el.tip.style.right = toRight ? 'auto' : Math.round(g.W - x + 12) + 'px';
+      el.tip.style.maxWidth = Math.floor(room) + 'px';
       el.tip.style.top = g.m.t + 'px';
     });
   }
@@ -972,39 +1044,50 @@
   }
 
   function pointTime(p) {
-    if (isRawPoint(p)) return L.fmtDateTime(p.t, true);
-    var a = p.t - shared.step / 2, b = p.t + shared.step / 2;
-    return L.fmtDate(a) + ' ' + L.fmtTime(a) + ' đến ' + L.fmtTime(b);
+    var raw = isRawPoint(p), a = raw ? p.t : p.t - shared.step / 2;
+    return '<span class="day">' + L.fmtDate(a) + '</span> ' +
+      (raw ? L.fmtTime(a, true) : L.fmtTime(a) + ' đến ' + L.fmtTime(a + shared.step));
   }
 
   function renderTable() {
     var pts = shared.points, n = Math.min(pts.length, state.tableRows), html = '';
-    function cell(v, decimals) {
-      return '<td class="r">' + L.fmtNum(v, decimals) + '</td>';
+    function cell(v, decimals, cls) {
+      return '<td class="r' + (cls || '') + '">' + L.fmtNum(v, decimals) + '</td>';
     }
     for (var i = pts.length - 1; i >= pts.length - n; i--) {
       var p = pts[i], lv = L.isNum(p.level) ? p.level : 0;
-      html += '<tr><td>' + pointTime(p) + '</td>' + cell(p.dust, 0) + cell(p.co, 1) + cell(p.co2, 0) + cell(p.noise, 1) + cell(p.noiseMax, 1) +
+      html += '<tr><td>' + pointTime(p) + '</td>' + cell(p.dust, 0) + cell(p.co, 1) + cell(p.co2, 0) +
+        cell(p.noise, 1, ' of-noise') + cell(p.noiseMax, 1, ' of-noise') +
         '<td><span class="result">' + icon(LEVEL_ICON[lv]) + L.LEVELS[lv].name + '</span></td></tr>';
     }
     if (!n) html = '<tr><td colspan="7">Chưa có số đo trong khoảng này.</td></tr>';
     setHtml($('tableBody'), html);
+    var wrap = $('tableView').querySelector('.table-wrap');
+    wrap.classList.toggle('no-noise', !state.hasNoise);
+    show($('tableHint'), wrap.scrollWidth > wrap.clientWidth + 1);
     var more = $('btnMoreRows');
     if (pts.length > n) setText(more, 'Hiện thêm ' + Math.min(TABLE_STEP, pts.length - n) + ' dòng');
     show(more, pts.length > n);
   }
 
   function renderHistoryNote(d) {
-    var parts = [];
+    var parts = [], full = state.loadedFrom !== null && state.loadedFrom <= shared.from + 2 * MINUTE;   // đã tải đủ khoảng đang xem
     if (state.loadingOlder) parts.push('Đang tải dữ liệu cũ hơn…');
+    else if (state.olderError && state.loadedFrom > shared.from + MINUTE) {
+      parts.push('Chưa tải được phần trước ' + L.fmtTime(state.loadedFrom) + ' ngày ' + L.fmtDate(state.loadedFrom) + '. ' +
+        state.olderError.message + ' Trang sẽ tự thử lại.');
+    }
     if (shared.points.length) {
       var unit = state.view === 'chart' ? 'Mỗi điểm' : 'Mỗi dòng';
       if (!shared.aggregated) parts.push(unit + ' là một bản ghi của trạm, ' + L.fmtDuration(d.interval) + ' một lần.');
       else if (shared.tailFrom !== null) parts.push(unit + ' là trung bình ' + L.fmtDuration(shared.step) + '; riêng đoạn mới nhất vẽ từng bản ghi.');
       else parts.push(unit + ' là trung bình ' + L.fmtDuration(shared.step) + '.');
+    } else if (d.latest && full) {
+      parts.push('Không có số đo nào trong ' + currentRange().words + '. Số đo gần nhất lúc ' + L.fmtTime(d.latest.t) + ' ngày ' +
+        L.fmtDate(d.latest.t) + (d.latest.t > state.now - 7 * DAY ? ': bấm "7 ngày" để xem lại.' : '.'));
     }
     var first = state.records.length ? state.records[0].t : null;
-    if (first !== null && !state.loadingOlder && first > shared.from + (shared.to - shared.from) * 0.03) {
+    if (first !== null && full && first > shared.from + (shared.to - shared.from) * 0.03) {
       parts.push('Dữ liệu bắt đầu từ ' + L.fmtTime(first) + ' ngày ' + L.fmtDate(first) + '.');
     }
     setText($('historyNote'), parts.join(' '));
@@ -1053,7 +1136,7 @@
           measured += '<span class="sub">mới có ' + L.fmtDuration(r.coveredMs) + ' số đo</span>';
           result = icon('wait') + 'Chưa đủ dữ liệu';
         } else if (r.status === 'ok') {
-          result = icon('good') + 'Đạt';
+          result = icon('good') + 'Dưới giới hạn';   // không ghi "Đạt": cảm biến giá rẻ không đủ để kết luận là đạt chuẩn
         } else {
           result = icon('warn') + overText(r);
         }
@@ -1082,12 +1165,16 @@
     }
     for (var i = 0; i < n; i++) {
       var e = events[i], meta = L.METRICS[e.metric];
-      var title = meta.name + (e.level === 2 ? ' ở mức nguy hại' : ' vượt ngưỡng cảnh báo');
+      var title = meta.name + (e.level === 2 ? ' vượt ngưỡng, có lúc nguy hại' : ' vượt ngưỡng cảnh báo');
       var endText = sameDay(e.start, e.end) ? L.fmtTime(e.end) : stamp(e.end);
-      var when;
-      if (e.ongoing && d.conn.online) when = 'Từ ' + stamp(e.start) + ', đang diễn ra (' + L.fmtDuration(state.now - e.start) + ')';
-      else if (e.ongoing || e.endedBy === 'gap') when = stamp(e.start) + ' đến ' + endText + ', sau đó mất dữ liệu';
-      else when = stamp(e.start) + ' đến ' + endText + ' (' + L.fmtDuration(e.end - e.start) + ')';
+      var going = e.ongoing && d.conn.online, lost = !going && (e.ongoing || e.endedBy === 'gap');
+      // Bản ghi đầu tiên tải về đã ở mức cảnh báo: đợt này bắt đầu từ trước đó, không biết đúng lúc nào.
+      var headCut = e.start === state.records[0].t && e.start - state.loadedFrom < 2 * d.interval;
+      var span = (going ? state.now : e.end) - e.start;
+      var part = e.dangerMs > 0 && span - e.dangerMs > d.interval ? ', trong đó nguy hại ' + L.fmtDuration(e.dangerMs) : '';
+      var when = (headCut ? 'Từ trước ' : going ? 'Từ ' : '') + stamp(e.start) + (going ? ', đang diễn ra' : ' đến ' + endText);
+      if (lost) when += ', sau đó mất dữ liệu';
+      else if (!headCut) when += ' (' + L.fmtDuration(span) + part + ')';
       if (e.peak !== null) when += '. Cao nhất ' + L.fmtNum(e.peak, meta.decimals) + ' ' + meta.unit;
       if (e.peakInstant !== null && e.peak !== null && Math.round(e.peakInstant) > Math.round(e.peak)) {
         when += ', tức thời tới ' + L.fmtNum(e.peakInstant, 0) + ' ' + meta.unit;
@@ -1097,7 +1184,10 @@
     }
     setHtml($('logList'), html);
     var empty = $('logEmpty');
-    if (!events.length) setText(empty, state.records.length ? 'Không có lần cảnh báo nào trong ' + currentRange().words + '.' : 'Chưa có dữ liệu.');
+    if (!events.length) {
+      setText(empty, (L.sliceByTime(state.records, from, state.now).length ? 'Không có lần cảnh báo nào trong ' : 'Chưa có số đo nào trong ') +
+        currentRange().words + '.');
+    }
     show(empty, !events.length);
     var more = $('btnMoreLog');
     if (events.length > n) setText(more, 'Xem thêm ' + Math.min(LOG_STEP, events.length - n) + ' lần');
@@ -1109,11 +1199,12 @@
       return L.METRICS[k].lower + ' ' + fmtThreshold(TH[k].warn) + ' và ' + fmtThreshold(TH[k].danger) + ' ' + L.METRICS[k].unit;
     });
     setText($('footThresholds'), 'Ngưỡng cảnh báo và ngưỡng nguy hại đang dùng: ' + parts.join('; ') +
-      '. Thiết bị chỉ đổi mức khi số đo giữ nguyên 3 giây lúc tăng hoặc 10 giây lúc giảm, nên đèn không nhấp nháy khi số đo dao động quanh ngưỡng.');
+      '. Trạm báo khi số đo vượt ngưỡng liền 3 giây, và chỉ hạ mức khi số đo xuống hẳn dưới ngưỡng liền 10 giây. ' +
+      'Số trên trang là trung bình của mỗi chu kỳ gửi 20 giây, nên có lúc thấp hơn ngưỡng mà trạm vẫn đang báo.');
   }
 
   function renderAll() {
-    state.now = Date.now();
+    state.now = nowMs();
     var d = derive();
     renderHeader();
     renderNow(d);
@@ -1253,7 +1344,10 @@
         if (ev.pointerType !== 'touch') clearHover();   // trên màn hình cảm ứng, số vừa chạm được giữ lại
       });
       plot.addEventListener('keydown', plotKey);
-      plot.addEventListener('blur', clearHover);
+      plot.addEventListener('pointercancel', clearHover);   // ngón tay vuốt để cuộn trang chứ không phải để xem số
+      plot.addEventListener('blur', function (ev) {
+        if (!ev.relatedTarget || !ev.relatedTarget.closest('.plot')) clearHover();   // chạm sang biểu đồ khác thì giữ số
+      });
     });
     document.addEventListener('pointerdown', function (ev) {
       if (!ev.target.closest || !ev.target.closest('.plot')) clearHover();

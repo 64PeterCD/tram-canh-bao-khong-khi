@@ -37,8 +37,7 @@
     return x * x * (3 - 2 * x);
   }
   function localHours(t) {
-    var d = new Date(t);
-    return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 + d.getMilliseconds() / 3600000;
+    return (t - Logic.dayStart(t)) / 3600000;   // giờ Việt Nam
   }
   // CO2 trong phòng đóng kín có người từ giờ s đến giờ e: tăng dần tới gần amp, hết giờ thì tụt nhanh.
   function room(h, s, e, amp, tauUp, tauDown) {
